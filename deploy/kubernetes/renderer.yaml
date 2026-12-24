@@ -1,5 +1,5 @@
-# The renderer: idp-browser and Chromium. NOT YET APPLIED TO A REAL CLUSTER: tests/deploy keeps these manifests consistent with
-# each other and with the code, and the platform's kind run (L1-4) applies them under Calico and gVisor.
+# The renderer: idp-browser and Chromium. tests/deploy keeps these manifests consistent with each other and with the code, and the
+# platform's kind run (tests/kind/full.sh) applies them under Calico and gVisor.
 #
 # What the operator creates before applying (none of it is in this repository):
 #   ConfigMap idp-browser-caller-keys       key caller.pub: idp-web's public key (PEM, P-256) that signs the render requests

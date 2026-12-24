@@ -35,51 +35,60 @@ const inDocker = `6249 517 0:155 / / ro,relatime - overlay overlay rw,lowerdir=/
 3086 6254 0:1350 / /sys/firmware ro,relatime - tmpfs tmpfs ro,size=4k,nr_inodes=1
 `
 
-// Kubernetes with containerd and runc: the volumes of the session pods (deploy/kubernetes/session-pods.yaml), and what the kubelet and the
-// runtime mount. Written after the one above and how the two are known to mount; not read in a pod yet.
-const inKubernetes = `2210 2100 0:210 / / ro,relatime master:512 - overlay overlay rw,lowerdir=/var/lib/containerd/a/fs,upperdir=/var/lib/containerd/b/fs,workdir=/var/lib/containerd/b/work
-2211 2210 0:212 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
-2212 2210 0:213 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64
-2213 2212 0:214 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw,gid=5,mode=620,ptmxmode=666
-2214 2212 0:205 / /dev/mqueue rw,nosuid,nodev,noexec,relatime - mqueue mqueue rw
-2215 2210 0:209 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro
-2216 2215 0:27 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw
-2217 2210 8:48 /var/lib/kubelet/pods/u/volumes/kubernetes.io~empty-dir/profile /profile rw,relatime - ext4 /dev/sdd rw,discard
-2218 2210 0:201 / /tmp rw,relatime - tmpfs tmpfs rw,size=262144k,inode64
-2219 2212 0:202 / /dev/shm rw,relatime - tmpfs tmpfs rw,size=65536k,inode64
-2220 2210 8:48 /var/lib/kubelet/pods/u/volumes/kubernetes.io~configmap/manager-key /etc/idp/manager ro,relatime - ext4 /dev/sdd rw,discard
-2221 2210 8:48 /var/lib/kubelet/pods/u/etc-hosts /etc/hosts rw,relatime - ext4 /dev/sdd rw,discard
-2222 2212 8:48 /var/lib/kubelet/pods/u/containers/session/7f /dev/termination-log rw,relatime - ext4 /dev/sdd rw,discard
-2223 2210 8:48 /var/lib/containerd/s/hostname /etc/hostname ro,relatime - ext4 /dev/sdd rw,discard
-2224 2210 8:48 /var/lib/containerd/s/resolv.conf /etc/resolv.conf ro,relatime - ext4 /dev/sdd rw,discard
-2101 2211 0:212 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw
-2102 2211 0:213 /null /proc/kcore rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64
+// Kubernetes 1.35 with containerd and runc: read in a pod of the kind cluster on 2026-12-24 that has the volumes of the session pods
+// (deploy/kubernetes/session-pods.yaml). Some paths are shortened.
+const inKubernetes = `7647 7051 0:1409 / / ro,relatime - overlay overlay rw,lowerdir=/var/lib/containerd/a/fs,upperdir=/var/lib/containerd/b/fs,workdir=/var/lib/containerd/b/work,uuid=on
+7649 7647 0:1486 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+7650 7647 0:1488 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+7651 7650 0:1489 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw,gid=5,mode=620,ptmxmode=666
+7652 7650 0:1517 / /dev/mqueue rw,nosuid,nodev,noexec,relatime - mqueue mqueue rw
+7653 7647 0:1522 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro
+7654 7653 0:25 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw,nsdelegate
+7655 7647 8:48 /var/lib/kubelet/pods/u/volumes/kubernetes.io~empty-dir/profile /profile rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7656 7647 0:1358 / /tmp rw,relatime - tmpfs tmpfs rw,size=262144k,noswap
+7657 7650 0:1394 / /dev/shm rw,relatime - tmpfs tmpfs rw,size=65536k,noswap
+7658 7647 8:48 /var/lib/kubelet/pods/u/etc-hosts /etc/hosts rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7659 7650 8:48 /var/lib/kubelet/pods/u/containers/m/cf291c51 /dev/termination-log rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7660 7647 8:48 /var/lib/containerd/io.containerd.grpc.v1.cri/sandboxes/s/hostname /etc/hostname ro,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7661 7647 8:48 /var/lib/containerd/io.containerd.grpc.v1.cri/sandboxes/s/resolv.conf /etc/resolv.conf ro,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7662 7647 8:48 /var/lib/kubelet/pods/u/volumes/kubernetes.io~configmap/manager-key /etc/idp/manager ro,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+7295 7649 0:1486 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw
+7296 7649 0:1486 /fs /proc/fs ro,nosuid,nodev,noexec,relatime - proc proc rw
+7297 7649 0:1486 /irq /proc/irq ro,nosuid,nodev,noexec,relatime - proc proc rw
+7298 7649 0:1486 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc rw
+7299 7649 0:1486 /sysrq-trigger /proc/sysrq-trigger ro,nosuid,nodev,noexec,relatime - proc proc rw
+7300 7649 0:1505 / /proc/acpi ro,relatime - tmpfs tmpfs ro
+7301 7649 0:1488 /null /proc/interrupts rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+7302 7649 0:1488 /null /proc/kcore rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+7303 7649 0:1488 /null /proc/keys rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+7304 7649 0:1488 /null /proc/timer_list rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+7305 7649 0:1507 / /proc/scsi ro,relatime - tmpfs tmpfs ro
+7306 7653 0:1508 / /sys/firmware ro,relatime - tmpfs tmpfs ro
 `
 
-// gVisor: what a process reads there under runsc release-20260126.0 (the version of the kind cluster, platform kvm), in an OCI bundle with
-// containerd's default mounts and the volumes of the session pods. Read on 2026-12-24; not yet in a pod. gVisor calls its /dev "dev", mounts
-// /dev/shm and /tmp as volumes where a bundle has them, and shows version 1 of the cgroups in a tmpfs that is read-only.
-const inGVisor = `16 15 0:17 / / ro - 9p none ro,trans=fd,rfdno=3,wfdno=3,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=fscache,disable_fifo_open,overlayfs_stale_read,directfs
-18 16 0:18 / /dev rw,nosuid - dev none rw,mode=0755
-19 16 0:19 / /sys ro,noexec,nosuid - sysfs none ro,dentry_cache_limit=1000
-20 16 0:20 / /tmp rw - 9p none rw,trans=fd,rfdno=5,wfdno=5,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-21 16 0:21 / /proc rw,noexec,nosuid - proc none rw,dentry_cache_limit=1000
-22 18 0:22 / /dev/shm rw - 9p none rw,trans=fd,rfdno=6,wfdno=6,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-23 18 0:23 / /dev/pts rw,noexec,nosuid - devpts none rw
-24 16 0:24 / /profile rw - 9p none rw,trans=fd,rfdno=4,wfdno=4,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-25 16 0:25 / /etc/hosts rw - 9p none rw,trans=fd,rfdno=8,wfdno=8,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-26 16 0:26 / /etc/hostname ro - 9p none ro,trans=fd,rfdno=10,wfdno=10,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-27 19 0:27 / /sys/fs/cgroup ro,noexec,nosuid - tmpfs none ro
-28 27 0:9 /t1 /sys/fs/cgroup/cpu rw - cgroup none rw,cpu
-29 27 0:10 /t1 /sys/fs/cgroup/cpuacct rw - cgroup none rw,cpuacct
-30 27 0:11 /t1 /sys/fs/cgroup/cpuset rw - cgroup none rw,cpuset
-31 27 0:12 /t1 /sys/fs/cgroup/devices rw - cgroup none rw,devices
-32 27 0:13 /t1 /sys/fs/cgroup/job rw - cgroup none rw,job
-33 27 0:14 /t1 /sys/fs/cgroup/memory rw - cgroup none rw,memory
-34 27 0:15 /t1 /sys/fs/cgroup/pids rw - cgroup none rw,pids
-35 16 0:28 / /etc/idp/manager ro - 9p none ro,trans=fd,rfdno=7,wfdno=7,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-36 16 0:29 / /etc/resolv.conf ro - 9p none ro,trans=fd,rfdno=11,wfdno=11,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
-37 18 0:30 / /dev/termination-log rw - 9p none rw,trans=fd,rfdno=9,wfdno=9,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+// The same pod under RuntimeClass gvisor (runsc release-20260126.0, platform kvm). gVisor calls its /dev "dev", has /dev/shm in the memory of its
+// sandbox and the other volumes at the host (9p), and shows version 1 of the cgroups in a tmpfs that is read-only.
+const inGVisor = `34 33 0:33 / / ro - 9p none ro,trans=fd,rfdno=111,wfdno=111,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=fscache,disable_fifo_open,overlayfs_stale_read,directfs
+35 34 0:34 / /tmp rw - 9p none rw,trans=fd,rfdno=113,wfdno=113,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+37 34 0:35 / /dev rw,nosuid - dev none rw,mode=0755
+38 34 0:36 / /sys ro,noexec,nosuid - sysfs none ro,dentry_cache_limit=1000
+39 34 0:37 / /proc rw,noexec,nosuid - proc none rw,dentry_cache_limit=1000
+40 37 0:21 / /dev/pts rw,noexec,nosuid - devpts none rw
+41 37 0:38 / /dev/shm rw - tmpfs none rw
+42 34 0:39 / /profile rw - 9p none rw,trans=fd,rfdno=112,wfdno=112,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+43 34 0:40 / /etc/hosts rw - 9p none rw,trans=fd,rfdno=114,wfdno=114,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+44 34 0:41 / /etc/hostname ro - 9p none ro,trans=fd,rfdno=116,wfdno=116,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+45 38 0:42 / /sys/fs/cgroup ro,noexec,nosuid - tmpfs none ro
+46 45 0:9 /c /sys/fs/cgroup/cpu rw - cgroup none rw,cpu
+47 45 0:10 /c /sys/fs/cgroup/cpuacct rw - cgroup none rw,cpuacct
+48 45 0:11 /c /sys/fs/cgroup/cpuset rw - cgroup none rw,cpuset
+49 45 0:12 /c /sys/fs/cgroup/devices rw - cgroup none rw,devices
+50 45 0:13 /c /sys/fs/cgroup/job rw - cgroup none rw,job
+51 45 0:14 /c /sys/fs/cgroup/memory rw - cgroup none rw,memory
+52 45 0:15 /c /sys/fs/cgroup/pids rw - cgroup none rw,pids
+53 34 0:43 / /etc/resolv.conf ro - 9p none ro,trans=fd,rfdno=117,wfdno=117,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+54 34 0:44 / /etc/idp/manager ro - 9p none ro,trans=fd,rfdno=118,wfdno=118,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
+55 37 0:45 / /dev/termination-log rw - 9p none rw,trans=fd,rfdno=115,wfdno=115,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,directfs
 `
 
 var named = []string{"/profile", "/tmp", "/dev/shm"}

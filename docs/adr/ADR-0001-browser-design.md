@@ -563,13 +563,14 @@ L2-3b 的各行（M140 到 M230、W82 到 W91、K1 到 K62）也在一份拷贝�
 - 渲染后"正文仍然太少"的判断、租户的"总是渲染"名单、`needs_script` 的转交与 `ref`/配额/robots.txt：L1-3（idp-web）。
 - compose 的服务与网络、PATH M6、BOM、镜像镜像清单的条目、升级说明：L1-4（平台）。
 - 注入集（E3 方法）、真实页面集（E4）上的提取质量：计划第 3 节的验收，要 idp-web 一侧接通后做。
-- 在真实集群（kind 加 Calico 加 gVisor）上验证 NetworkPolicy、RuntimeClass、RBAC 与 D34 到 D39：这里只有清单与代码的一致性测试（`tests/deploy`）和对着假的集群接口的测试；Chromium 在 gVisor 下的运行（`IDP_BROWSER_TEST_NO_SANDBOX=gvisor` 加 `--runtime=runsc`）没有在本机跑过，本机 Docker 没有 runsc 运行时。
+- 真实集群上的验证不在本仓库的 CI 里：这里只有清单与代码的一致性测试（`tests/deploy`）和对着假的集群接口的测试；第 1 层与第 2 层在 kind 上的检查是平台的 `tests/kind/full.sh`（PATH M6），第 2 层另外手工看过的见下。整套浏览器测试在 gVisor 下（`IDP_BROWSER_TEST_NO_SANDBOX=gvisor` 加 `--runtime=runsc`）没有跑过，本机 Docker 没有 runsc 运行时。
 - 横向扩展代理（D5 的亲和性限制）。会话把这个限制加重了：会话的登记也在代理的内存里，代理仍是一个副本，它重启，所有浏览会话一起断，登记与用量都没了，管理服务要从头登记。
-- **会话还没有接到平台上**：代理、会话 Pod、管理服务和它们的清单都有了（D15 到 D39），清单还没有在集群上应用过。compose、网关的登记、确认卡片是 L2-4b；平台 kind 脚本里的密钥、命名空间与网络检查提前到这一批，因为没有新的 Secret 代理就起不来。告警只写了建议（`docs/RUNBOOK.md` 第 6 节），仓库里没有告警规则的对象。
+- **会话还没有接到平台上**：代理、会话 Pod、管理服务和它们的清单都有了（D15 到 D39）。compose、网关的登记、确认卡片是 L2-4b；平台 kind 脚本里的密钥、命名空间与网络检查提前到这一批，因为没有新的 Secret 代理就起不来。告警只写了建议（`docs/RUNBOOK.md` 第 6 节），仓库里没有告警规则的对象。
 - **Kubernetes 上照实说的限制**：
-  - **要在 kind 上看的**：Pod 里 `/proc/self/mountinfo` 的真样子（`mounts_test.go` 里 gVisor 的那份是在 runsc release-20260126.0 上读到的，但那是一个带着 containerd 缺省挂载与这个 Pod 的卷的 OCI bundle，还不是 Pod；containerd 加 runc 的那份是照已知的行为写的；Docker 的那份是真的）；容器重启后 `/profile` 里的标记还在；PID 1 退出后有没有进程活下来；策略真的生效；没有 DNS 的 Pod 经 Service 的地址到得了代理。
+  - **在 kind 上看过的**（2026-12-24，Kubernetes 1.35、Calico、runsc release-20260126.0，单节点，提交 1b8570a；手工做的，不在 CI 里）：会话 Pod 在 gVisor 下起得来，自检通过；`mounts_test.go` 里 gVisor 与 runc 的两份挂载表就是从那里的 Pod 读来的。经签名的调用走完打开、跟随、提取、后退、换地址、关闭；用过的 Pod 当场删掉，Deployment 补上新的。容器被杀再起来，`/profile` 里的标记（和没认领过的 Pod 留下的浏览器文件）还在，两种都拒绝启动，185 秒后被删掉换新。只杀主进程，容器里的六个进程一个不剩。拿掉 RoleBinding，`/readyz` 不过、没有新会话，放回去自己恢复。管理服务被强杀，新进程在几秒内删掉原有的 Pod，用过的在内。会话的 Pod 被人删掉，10 秒后会话以 `pod_gone` 结束。策略用探测 Pod 试了 31 条，来去都对：会话 Pod 只到得了代理的 3128（经 Service 的地址也行），没有 DNS、集群接口、公网、别的会话 Pod；到得了它的只有管理服务。
+  - **没有看过的**：多个节点（地址换给别的节点上的 Pod、节点失联）、Kata、带 `overhead` 的 RuntimeClass、Calico 以外的网络插件（有的插件里 `ipBlock` 管不到接口服务器）。
   - 启动自检看不出三样可写的东西：放在 `/dev` 上的内存卷（与运行时自己的 `/dev` 是同一种文件系统）、放在 `/etc/hosts` 之类单个文件的位置上的卷、`/proc` 之下由一个名叫 `null` 的目录挂出来的卷。三样都要先改清单，而 `tests/deploy` 只认现在这一份 Pod。
-  - `/profile` 在节点的盘上：Chromium 的共享内存文件（`--disable-dev-shm-usage`，在配置目录的 `tmp` 下）与它的缓存于是写到节点的盘上，直到 Pod 被删，至多一小时；也比内存慢。浏览器上下文是不留痕的那一种，Cookie 与存储本来就不落盘。kind 上若证明 `medium: Memory` 的标记也活得过容器重启，改一行就行。
+  - `/profile` 在节点的盘上：Chromium 的共享内存文件（`--disable-dev-shm-usage`，在配置目录的 `tmp` 下）与它的缓存于是写到节点的盘上，直到 Pod 被删，至多一小时；也比内存慢。浏览器上下文是不留痕的那一种，Cookie 与存储本来就不落盘。内存介质没有试，也不打算换：在 kind 上看到，gVisor 确实把 `/dev/shm` 那个内存卷放进了沙箱自己的内存（挂载表里是 `tmpfs`，别的卷是 `9p`），正是 D37 担心的那种。
   - 宽限 0：接口先忘掉 Pod，节点随后才杀容器。节点失联时，那个容器会一直跑到节点回来；它的登记已经注销，出不了网。
   - 管理服务重启，进行中的会话全断（正常停止时先逐个结束；被杀掉时由下一个进程删 Pod），当天的配额清零。滚动更新会话的 Deployment，也会断掉被换掉的 Pod 上的会话。
   - 就绪却一直不答管理服务的 Pod（`silent`，多半是网络策略没生效）不删：删了也会再来一样的。看 `pods{state="silent"}`。

@@ -1,6 +1,5 @@
 # idp-browser on Kubernetes. tests/deploy keeps these manifests consistent with each other and with the code, and the platform's kind run
-# applies those of layer 1 under Calico (L1-4). Those of layer 2 (sessions.yaml, session-pods.yaml and their policies) are NOT YET APPLIED TO
-# ANY CLUSTER.
+# (tests/kind/full.sh) applies all of them under Calico and gVisor. No other cluster has had layer 2 (sessions.yaml, session-pods.yaml) yet.
 #
 # What the operator creates before applying (none of it is in this repository; docs/RUNBOOK.md 2 and 2.1). In the namespace idp-browser:
 #   ConfigMap idp-browser-caller-keys               key caller.pub: idp-web's public key (PEM, P-256)

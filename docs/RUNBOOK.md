@@ -54,7 +54,7 @@ for d in idp-browser-proxy idp-browser; do kubectl -n idp-browser rollout status
 
 ### 2.1 第 2 层：浏览会话
 
-这一半的清单还没有在任何集群上应用过（ADR 第 5 节），第一次应用时逐条对照下面的检查。名字、键与命名空间就是清单里挂的。少一个 Secret 或 ConfigMap，要它的 Pod 就停在 `ContainerCreating`，`kubectl describe pod` 说是哪一个。
+这一半的清单在一个 kind 集群上应用过（2026-12-24，Calico 与 gVisor，看到了什么见 ADR 第 5 节），没有在别的集群上，也没有在 Kata 上；第一次应用时逐条对照下面的检查。名字、键与命名空间就是清单里挂的。少一个 Secret 或 ConfigMap，要它的 Pod 就停在 `ContainerCreating`，`kubectl describe pod` 说是哪一个。
 
 ```bash
 # 1. 命名空间：namespace.yaml 里两个都有
@@ -307,7 +307,7 @@ tenants:
 - renderer：JSON 日志，每个渲染一行 `render`（状态、请求数、拒绝数、字节、毫秒，**没有 URL**）；失败一行 `render refused or failed`（原因码与消息）。`caller assertion refused` 是被拒的请求，原因在 `why`，调用者看到的只有 401。
 - proxy：每个请求一行 `egress`：`render`（渲染 id）、`host`、`port`、`decision`（`allow`/`deny`）、`reason`、`bytes`、`ms`。**没有路径、查询串、请求体**（代码里没有这样的字段）。`reason`：`ok`，或 `no_credential` `unknown_render` `bad_token` `expired`（没有活的凭据，渲染 id 为空）、`port`、`bad_host`、`not_public`（地址不是公网）、`unresolved`、`limit_requests` `limit_bytes` `limit_response`、`deadline`、`upstream`。
 - proxy，浏览会话的行：同样的字段（`render` 是会话登记的 id），多 `session` 与 `tenant`（管理服务给的哈希）。多出的 `reason`：`window_closed`、`denied_host`、`limit_page_requests` `limit_page_bytes`（这一页不再有请求，会话还在）、`limit_session_requests` `limit_session_bytes`（会话结束了）、`limit_connections`（这个会话满 32 条）、`limit_all_connections`（全部会话满了）。带 `count` 的行是**汇总**：这么多个请求因为这个原因被拒，没有各自的行，主机为空；`window_closed` 的拒绝只有汇总，在下一次开窗口或会话结束时写。放行过、后来被窗口切断的隧道是 `decision: allow`、`reason: window_closed`，正常。
-- 会话管理服务：每次工具调用一行 `audit`：`tool`、`decision`（`allowed`、`refused` 是规则说不、`failed` 是没做成）、`reason`（`ok` 或原因码）、`ms`、`tenant`、`caller`（租户与成员的带密钥哈希）、`session`（会话标识的哈希，**与代理 `egress` 行里的 `session` 相同**）、`host`（只有主机名）。**没有**地址、路径、查询、编号、页面上的字、会话标识、成员。会话结束一行 `session ended`：`why`（`closed`、`idle`、`life`、`calls`、`replaced`、`not_opened`、`stopped`、`panic`、`pod_gone`：Pod 没了，或它的地址已经是另一个 Pod 的、`stranger`：Pod 自报了别的身份，或原因码）、`calls`、`seconds`、`bytes`。没带有效断言的调用是 `caller assertion refused`，对方看到 403。
+- 会话管理服务：每次工具调用一行 `audit`：`tool`、`decision`（`allowed`、`refused` 是规则说不、`failed` 是没做成）、`reason`（`ok` 或原因码）、`ms`、`tenant`（租户 id，原样）、`caller`（租户与成员合起来的带密钥哈希）、`session`（会话标识的哈希，**与代理 `egress` 行里的 `session` 相同**）、`host`（只有主机名）。**没有**地址、路径、查询、编号、页面上的字、会话标识、成员。会话结束一行 `session ended`：`why`（`closed`、`idle`、`life`、`calls`、`replaced`、`not_opened`、`stopped`、`panic`、`pod_gone`：Pod 没了，或它的地址已经是另一个 Pod 的、`stranger`：Pod 自报了别的身份，或原因码）、`calls`、`seconds`、`bytes`。没带有效断言的调用是 `caller assertion refused`，对方看到 403。
 - 会话管理服务的 `/metrics`，都以 `idp_browser_sessions_` 开头：`calls_total{tool,outcome}`、`refused_total{reason}`（没做成的也在里面）、`live`、`pods{state}`（`fresh`、`claimed`、`ended`、`silent`：不答话；`stranger`：自报的身份与名单上的不同；`twice`：一个身份列了两次；每 15 秒看一次；Kubernetes 上只数在运行、就绪、不在终止的，接口不答时全是 0）、`pods_refused_total{reason}`（后两种，每看一次计一次）、`claims_total{outcome}`（`ok`、`failed`、`already_claimed`）、`already_claimed_total`、`windows_opened_total`、`budget_refused_total`、`ended_total{why}`、`panics_total`。Kubernetes 上还有：`cluster_api_up`（1：接口上一次照办了；0：没答、拒绝了，或还没问过）、`pods_not_ready`（现在不就绪、也还没到时间的会话 Pod）、`cluster_api_failures_total{call}`（`list`、`get`、`delete`）、`pods_deleted_total{reason}`（`used`：有过会话，或收到过认领；`before_start`：启动时就在的；`stranger`：自报别的身份；`not_ready`：迟迟不就绪）。
 - 会话管理服务在 Kubernetes 上的日志：`a session pod was deleted`（`pod` 是 UID，`name`、`reason` 同上面的标签）；接口的失败是 `the session pods cannot be listed`、`a session pod was not deleted`、`a session pod was not taken away`，`err` 说是哪一个调用、答了什么。失败之后隔 1、2、4 秒……至多 30 秒再试，平时每 5 秒收拾一次。
 - 会话管理服务的告警建议（仓库里没有告警规则的对象，运维口 9595 只有 `observability` 命名空间到得了）：
