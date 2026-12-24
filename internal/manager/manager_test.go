@@ -152,6 +152,13 @@ func TestTheToolsAreDeclaredAsTheHostReadsThem(t *testing.T) {
 		if (tool.OutputSchema != nil) != (tool.Name == "browser_extract") { // with one, idp-host would render an empty list as "no results"
 			t.Errorf("%s: an output schema: %v", tool.Name, tool.OutputSchema != nil)
 		}
+		// D40: what the page can see is said where the model chooses it, and what an address tells where it is written
+		says := map[string]string{"browser_follow": siteSees, "browser_scroll": siteCounts, "browser_back": siteCounts, "browser_open": addressTells, "browser_navigate": addressTells}
+		for _, sentence := range []string{siteSees, siteCounts, addressTells} {
+			if strings.Contains(tool.Description, sentence) != (says[tool.Name] == sentence) {
+				t.Errorf("%s: %q", tool.Name, tool.Description)
+			}
+		}
 		if tool.Description == "" || slices.Contains(tool.InputSchema.Required, "part") || slices.Contains(tool.InputSchema.Required, "offset") {
 			t.Errorf("%s: %+v", tool.Name, tool)
 		}
