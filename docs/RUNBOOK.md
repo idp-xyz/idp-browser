@@ -18,7 +18,7 @@
 - Chromium **没有别的出口**：renderer Pod 的出口策略只放代理的 3128 和 3129（外加 kube-dns，给服务解析代理的 Service 名；Chromium 自己不解析任何名字）。代理 Pod 才能出公网，且只放 80 与 443、减去 `internal/addr` 拒绝的全部 IPv4 段。
 - **代理在内存里记着每次渲染**（renderer 渲染前用管理口登记一个随机令牌，渲染完注销并取回用量），所以一次渲染的登记和它的请求必须到同一个代理 Pod：Service 用 `sessionAffinity: ClientIP`，清单里 `replicas: 1`、策略 `Recreate`。代理 Pod 重启会让正在渲染的页面失败（`render_failed`），idp-web 可以再问一次；浏览会话的登记也在它的内存里，它重启，所有会话一起断。
 - **管理服务经集群接口找会话 Pod**：列出、读、删命名空间 `idp-browser-sessions` 里的 Pod，别的什么都不能。会话结束就删掉它的 Pod，由 Deployment 建新的。它启动时先把那里的会话 Pod 全删掉（记得哪些用过的那个进程已经没了），删完之前没有新会话。
-- **现在还没有人调得到管理服务**：在网关登记它，以及在 idp-mcp 的网络策略里放行 8595，是平台任务 L2-4b。出厂的租户文件也不许任何租户用。
+- **只有 idp-mcp 的网关调管理服务**：它在网关登记为目标 `browser`，工具按名字授权给智能体平台（idp-host）的角色，别的客户端看不到也调不了（平台仓库 `docs/adr/browser-layer2-design.md` 的 8c.4）；idp-mcp 的网络策略放行网关与登记服务到 8595。出厂的租户文件仍然不许任何租户用；给一个租户打开的步骤在平台仓库的 `deploy/kubernetes/RUNBOOK.md`。
 - idp-web 需要的设置（平台任务 L1-3/L1-4）：renderer 的地址 `http://idp-browser.idp-browser.svc.cluster.local:8590/render`（也是签名的受众，两处必须逐字相同）、签名私钥（P-256，PEM；对应公钥放进 renderer 的 ConfigMap `idp-browser-caller-keys`）、调用者名 `idp-web`（renderer 只接受这一个）。
 
 ## 2. 部署
@@ -210,7 +210,7 @@ renderer（`cmd/idp-browser/main.go` 顶部有同一张表；密钥一律读文�
 
 proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128）、`_ADMIN_LISTEN`（3129）、`_ADMIN_KEY_FILE`、`IDP_BROWSER_PORTS`（80,443）、`_PROXY_MAX_REQUESTS`（300）、`_PROXY_MAX_BYTES`（20 MiB）、`_PROXY_MAX_RESPONSE_BYTES`（10 MiB）（三个是上限）、`IDP_BROWSER_DIAL_FAMILY`（`prefer-ipv4` 缺省，也可 `dual`、`ipv4-only`、`ipv6-only`，写错启动失败）、`_PROXY_MAX_CONNS`（256）。
 
-代理一侧的浏览会话（第 2 层，ADR D15 到 D19；Kubernetes 的清单设了第一项，没有设第二项；compose 里还没有，那是 L2-4b）：
+代理一侧的浏览会话（第 2 层，ADR D15 到 D19；Kubernetes 的清单和平台的 compose 设了第一项，没有设第二项）：
 
 | 设置 | 缺省 | 说明 |
 |---|---|---|
@@ -219,7 +219,7 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 会话的上限是代码里的常量，没有设置能抬高：寿命 60 分钟、窗口 30 秒、每个会话 32 条连接、全部会话 128 条（`_PROXY_MAX_CONNS` 小于 256 时是它的一半）、每个会话合计 5,000 条隧道/请求与 300 MiB。每个页面的预算就是上面给渲染的三个上限（`_PROXY_MAX_REQUESTS`、`_PROXY_MAX_BYTES`、`_PROXY_MAX_RESPONSE_BYTES`）：调它们，会话的页面跟着变。请求数是代理看得见的：CONNECT 隧道与明文请求，不是 TLS 里面的。
 
-会话 Pod（`cmd/idp-browser-session/main.go`，ADR D20 到 D26、D37；Kubernetes 上是 `session-pods.yaml`，compose 里还没有）：与渲染器同一个镜像，入口换成 `/idp-browser-session`。消息的格式见 README"The messages of a session pod"。
+会话 Pod（`cmd/idp-browser-session/main.go`，ADR D20 到 D26、D37；Kubernetes 上是 `session-pods.yaml`，平台的 compose 里是服务 `browser-session`，两个副本）：与渲染器同一个镜像，入口换成 `/idp-browser-session`。消息的格式见 README"The messages of a session pod"。
 
 | 设置 | 缺省 | 说明 |
 |---|---|---|
@@ -234,7 +234,7 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 **启动时核对可写的地方**（`internal/session/mounts.go`，ADR D37）：根文件系统必须只读，每一处可写的挂载都必须在 `_WRITABLE_DIRS` 里或在其中一个目录之下，否则退出码 1。不用写的只有 Kubernetes 与运行时自己挂的：`/proc`、`/sys` 与 cgroup、`/dev` 和它下面的 `devpts`、`mqueue` 与设备文件、`/etc/hosts`、`/etc/hostname`、`/etc/resolv.conf`、`/dev/termination-log`。**`/dev/shm` 要写**：谁都能往里写。清单里是 `/profile,/tmp,/dev/shm`，正是那三个 `emptyDir`；给这个 Pod 加卷，要么只读，要么写进来，而且启动时是空的。`/profile` 在节点的盘上（不是 `medium: Memory`）：`claimed` 这个标记要在容器重启之后还在。
 
-会话管理服务（`cmd/idp-browser-sessions/main.go`，ADR D27 到 D36、D39；在代理的镜像里，入口 `/idp-browser-sessions`；Kubernetes 上是 `sessions.yaml`，compose 里还没有）：网关后面的 MCP 服务，`POST /mcp`。**只能有一个**：会话表、配额、用过的 Pod 都在它的内存里，它重启，所有会话结束、当天的配额清零。停的时候先等进行中的调用（至多 20 秒），再逐个结束会话（告诉代理与 Pod），所以停止的宽限至少给 40 秒，清单给 60。工具与原因码见 README"The tools of the session manager"。下表的名字都以 `IDP_BROWSER_SESSIONS_` 开头，最后一行除外：
+会话管理服务（`cmd/idp-browser-sessions/main.go`，ADR D27 到 D36、D39；在代理的镜像里，入口 `/idp-browser-sessions`；Kubernetes 上是 `sessions.yaml`，平台的 compose 里是服务 `browser-sessions`）：网关后面的 MCP 服务，`POST /mcp`。**只能有一个**：会话表、配额、用过的 Pod 都在它的内存里，它重启，所有会话结束、当天的配额清零。停的时候先等进行中的调用（至多 20 秒），再逐个结束会话（告诉代理与 Pod），所以停止的宽限至少给 40 秒，清单给 60。工具与原因码见 README"The tools of the session manager"。下表的名字都以 `IDP_BROWSER_SESSIONS_` 开头，最后一行除外：
 
 | 设置 | 缺省 | 说明 |
 |---|---|---|
@@ -300,7 +300,7 @@ tenants:
 
 - **Kubernetes**：renderer Pod 用 gVisor 或 Kata 的 RuntimeClass（`settings.yaml`），Chromium 以 `--no-sandbox` 运行（`IDP_BROWSER_NO_SANDBOX=true` 加 `IDP_BROWSER_ISOLATED_BY`）。原因：Chromium 自己的沙箱要用户命名空间，Pod 的 seccomp（`RuntimeDefault`）不给；放开 seccomp 比不用 Chromium 沙箱更糟。容器的安全边界就是 RuntimeClass：根文件系统只读、非 root（10600）、`capabilities: drop ALL`、无服务账号令牌、内存和 CPU 上限，配置目录与 `/tmp` 是内存 tmpfs，Pod 里没有任何秘密（只有 idp-web 的公钥和与代理共享的管理口密钥，后者 Chromium 进程拿不到：它的环境是空的，`NoInheritEnv`）。**这个设置是运维的声明，服务无法验证它**：别在没有 RuntimeClass 的集群里设 `IDP_BROWSER_ISOLATED_BY`。
 - **本机与测试**：不设 `IDP_BROWSER_NO_SANDBOX`，Chromium 用自己的沙箱。Docker 默认的 seccomp 档会拦用户命名空间，所以 `make test-browser` 用 `--security-opt seccomp=unconfined`，同时 `--cap-drop ALL`、`--read-only`、用户 10600、内存 6 GiB。要在 gVisor 下跑同一套测试：`IDP_BROWSER_TEST_NO_SANDBOX=gvisor`，容器用 `--runtime=runsc`。
-- **compose**（平台任务 L1-4）：renderer 和 proxy 两个服务，renderer 放在只能到 proxy 的内部网络上，proxy 放在能出网的网络上；用 `runtime: runsc`（如果主机有）。没有 runsc 就不要设 `IDP_BROWSER_NO_SANDBOX`，把 seccomp 档放开（`seccomp:unconfined`）让 Chromium 用自己的沙箱。
+- **compose**（平台任务 L1-4）：renderer 和 proxy 两个服务，renderer 放在只能到 proxy 的内部网络上，proxy 放在能出网的网络上；用 `runtime: runsc`（如果主机有）。没有 runsc 就不要设 `IDP_BROWSER_NO_SANDBOX`，把 seccomp 档放开（`seccomp:unconfined`）让 Chromium 用自己的沙箱。第 2 层的两个服务（`browser-sessions`、`browser-session`）在 profile `browsing` 里，不开这个 profile 就不起；它们和代理共用一个内部网络 `sessionnet`，会话容器只在这一个网络上。compose 只给一个可信的人用（ADR 第 5 节）。
 
 ## 6. 日志与指标
 
