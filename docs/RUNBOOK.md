@@ -58,6 +58,15 @@ renderer（`cmd/idp-browser/main.go` 顶部有同一张表；密钥一律读文�
 
 proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128）、`_ADMIN_LISTEN`（3129）、`_ADMIN_KEY_FILE`、`IDP_BROWSER_PORTS`（80,443）、`_PROXY_MAX_REQUESTS`（300）、`_PROXY_MAX_BYTES`（20 MiB）、`_PROXY_MAX_RESPONSE_BYTES`（10 MiB）（三个是上限）、`IDP_BROWSER_DIAL_FAMILY`（`prefer-ipv4` 缺省，也可 `dual`、`ipv4-only`、`ipv6-only`，写错启动失败）、`_PROXY_MAX_CONNS`（256）。
 
+浏览会话（第 2 层，ADR D15 到 D19；**现在没有部署用它**，清单里没有这两项）：
+
+| 设置 | 缺省 | 说明 |
+|---|---|---|
+| `IDP_BROWSER_PROXY_SESSION_ADMIN_KEY_FILE` | 无 | 会话管理服务的密钥文件（至少 32 字节，不能与 `_ADMIN_KEY_FILE` 相同）。没有它就没有会话：`/v1/sessions/…` 的每个调用都答 401。空的、太短的、与渲染器相同的：启动失败，退出码 2 |
+| `IDP_BROWSER_PROXY_SESSION_DENY_HOSTS` | 无 | 任何会话都不许去的主机，逗号分隔，至多 500 条：准确的主机名，或 `*.example.com`（它之下的所有名字，不含 `example.com` 本身，要两个都写）。写错一条就启动失败。渲染不受影响 |
+
+会话的上限是代码里的常量，没有设置能抬高：寿命 60 分钟、窗口 30 秒、每个会话 32 条连接、全部会话 128 条（`_PROXY_MAX_CONNS` 小于 256 时是它的一半）、每个会话合计 5,000 条隧道/请求与 300 MiB。每个页面的预算就是上面给渲染的三个上限（`_PROXY_MAX_REQUESTS`、`_PROXY_MAX_BYTES`、`_PROXY_MAX_RESPONSE_BYTES`）：调它们，会话的页面跟着变。请求数是代理看得见的：CONNECT 隧道与明文请求，不是 TLS 里面的。
+
 ## 4. Chromium 镜像
 
 - **用的是什么**：chromedp 的 `headless-shell`（Docker Hub `chromedp/headless-shell`，基于 Debian trixie-slim），Chromium **159.0.8154.13**，多平台索引的摘要 `sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9`（`deploy/Dockerfile` 里的 `CHROMIUM_IMAGE`）。许可：Chromium 与其第三方组件各自的许可（BSD-3-Clause 为主），驱动库 chromedp 与 cdproto 是 MIT。
@@ -90,7 +99,8 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 - renderer：JSON 日志，每个渲染一行 `render`（状态、请求数、拒绝数、字节、毫秒，**没有 URL**）；失败一行 `render refused or failed`（原因码与消息）。`caller assertion refused` 是被拒的请求，原因在 `why`，调用者看到的只有 401。
 - proxy：每个请求一行 `egress`：`render`（渲染 id）、`host`、`port`、`decision`（`allow`/`deny`）、`reason`、`bytes`、`ms`。**没有路径、查询串、请求体**（代码里没有这样的字段）。`reason`：`ok`，或 `no_credential` `unknown_render` `bad_token` `expired`（没有活的凭据，渲染 id 为空）、`port`、`bad_host`、`not_public`（地址不是公网）、`unresolved`、`limit_requests` `limit_bytes` `limit_response`、`deadline`、`upstream`。
-- `/metrics`：renderer 的 `idp_browser_renders_total{outcome=...}`（`ok` 或原因码）、`_renders_active`、`_processes`、`_process_starts_total`、`_process_recycles_total`；proxy 的 `idp_browser_proxy_requests_total{decision}`、`_live_renders`。告警建议：`render_failed` 占比、`not_public` 拒绝突增（页面在探测内网）、`render_busy`、进程换新速度。
+- proxy，浏览会话的行：同样的字段（`render` 是会话登记的 id），多 `session` 与 `tenant`（管理服务给的哈希）。多出的 `reason`：`window_closed`、`denied_host`、`limit_page_requests` `limit_page_bytes`（这一页不再有请求，会话还在）、`limit_session_requests` `limit_session_bytes`（会话结束了）、`limit_connections`（这个会话满 32 条）、`limit_all_connections`（全部会话满了）。带 `count` 的行是**汇总**：这么多个请求因为这个原因被拒，没有各自的行，主机为空；`window_closed` 的拒绝只有汇总，在下一次开窗口或会话结束时写。放行过、后来被窗口切断的隧道是 `decision: allow`、`reason: window_closed`，正常。
+- `/metrics`：renderer 的 `idp_browser_renders_total{outcome=...}`（`ok` 或原因码）、`_renders_active`、`_processes`、`_process_starts_total`、`_process_recycles_total`；proxy 的 `idp_browser_proxy_requests_total{decision}`、`_live_renders`，会话的 `_live_sessions`、`_session_windows_opened_total`、`_session_refused_while_closed_total`、`_session_ceilings_total{limit}`（`requests`、`bytes`；没有会话时都是 0）。告警建议：`render_failed` 占比、`not_public` 拒绝突增（页面在探测内网）、`render_busy`、进程换新速度。
 
 ## 7. 故障排查
 

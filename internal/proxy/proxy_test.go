@@ -539,7 +539,8 @@ func TestAuditLinesNeverHoldAPathAQueryOrABody(t *testing.T) {
 	for i := 0; i < reflect.TypeOf(Entry{}).NumField(); i++ {
 		names = append(names, reflect.TypeOf(Entry{}).Field(i).Name)
 	}
-	if !reflect.DeepEqual(names, []string{"Render", "Host", "Port", "Decision", "Reason", "Bytes", "MS"}) {
+	// Session and Tenant are hex digits (TestTheSessionAdminRefusesWhatItDoesNotKnowWithAFixedCode), Count is a number
+	if !reflect.DeepEqual(names, []string{"Render", "Host", "Port", "Decision", "Reason", "Bytes", "MS", "Session", "Tenant", "Count"}) {
 		t.Errorf("Entry has the fields %v", names)
 	}
 	if !strings.Contains(lines[2], `"bytes"`) || strings.Contains(lines[2], `"bytes":0`) {

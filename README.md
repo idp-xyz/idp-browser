@@ -2,7 +2,7 @@
 
 The browser of the IDP TELOS platform: a render pool that idp-web uses to read pages whose text is made by JavaScript (layer 1), later browsing sessions and member takeover (layers 2 and 3). Plan: the platform repository, `docs/adr/browser-capability-plan.md`.
 
-This repository holds **layer 1** (tasks L1-1 and L1-2 of the plan): the render pool and the browser egress proxy.
+This repository holds **layer 1** (tasks L1-1 and L1-2 of the plan): the render pool and the browser egress proxy. Of layer 2 (`docs/adr/browser-layer2-design.md` in the platform repository) it holds the proxy's half: registrations for browsing sessions, which nothing uses yet (ADR-0001 D15 to D19; off until a session key is configured).
 
 ```
 idp-web ──POST /render (signed, ES256)──▶ idp-browser ──▶ Chromium (one browser context per render)

@@ -159,6 +159,18 @@ func (r *Render) refuse(host string, port int, reason string) {
 	}
 }
 
+// What a request needs of the registration it runs under (payer, proxy.go).
+func (r *Render) context() context.Context { return r.ctx }
+func (r *Render) maxResponse() int64       { return r.limits.MaxResponseBytes }
+func (r *Render) mark(e *Entry)            { e.Render = r.id }
+func (r *Render) denies(string) bool       { return false }
+func (r *Render) cut() string {
+	if r.limitHit() == "bytes" {
+		return "limit_bytes"
+	}
+	return ""
+}
+
 func (r *Render) usage() Usage {
 	r.mu.Lock()
 	defer r.mu.Unlock()

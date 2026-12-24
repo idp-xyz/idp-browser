@@ -11,6 +11,9 @@
 // Who may use it: only a render the renderer registered (registry.go, admin.go). The browser's requests carry the
 // render's id and a random token as Proxy-Authorization; a request without a live pair is answered 407 and nothing else
 // is looked at. Each render has a budget (requests, total bytes, bytes per response, a deadline) that is counted here.
+//
+// A browsing session is the other kind of registration (sessions.go): it lives longer and may use the network only in the
+// windows its manager opens. The rules of the address, the dial and the audit are the same for both.
 package proxy
 
 import (
@@ -35,13 +38,17 @@ import (
 // Entry is one audit line (ADR-0001 D6): what was asked and what was decided. Host is the host of the request as the
 // browser wrote it, cut to 253 bytes; there is no path, query string or body field, so none can be logged by mistake.
 type Entry struct {
-	Render   string
+	Render   string // the id of the registration, a render's or a session's
 	Host     string
 	Port     int
 	Decision string // allow or deny
-	Reason   string // ok, or why not: no_credential, unknown_render, bad_token, expired, port, bad_host, not_public, unresolved, limit_requests, limit_bytes, limit_response, deadline, busy, upstream
+	Reason   string // ok, or why not: no_credential, unknown_render, bad_token, expired, port, bad_host, not_public, unresolved, limit_requests, limit_bytes, limit_response, deadline, busy, upstream; of a session also window_closed, denied_host, limit_page_requests, limit_page_bytes, limit_connections, limit_all_connections, limit_session_requests, limit_session_bytes
 	Bytes    int64  // both directions
 	MS       int64
+	// Session and Tenant are the tags of a session's registration, hex digits (sessions.go); empty for a render.
+	Session, Tenant string
+	// Count is set on a summary: this many requests were refused for Reason, and had no line of their own.
+	Count int64
 }
 
 // Auditor receives every audit line.
@@ -52,12 +59,34 @@ type SlogAuditor struct{ Log *slog.Logger }
 
 // Audit implements Auditor.
 func (a SlogAuditor) Audit(e Entry) {
-	a.Log.Info("egress", "render", e.Render, "host", e.Host, "port", e.Port, "decision", e.Decision, "reason", e.Reason, "bytes", e.Bytes, "ms", e.MS)
+	args := []any{"render", e.Render, "host", e.Host, "port", e.Port, "decision", e.Decision, "reason", e.Reason, "bytes", e.Bytes, "ms", e.MS}
+	if e.Session != "" {
+		args = append(args, "session", e.Session, "tenant", e.Tenant)
+	}
+	if e.Count > 0 {
+		args = append(args, "count", e.Count)
+	}
+	a.Log.Info("egress", args...)
+}
+
+// payer is the registration an admitted request runs under and counts against: a render (*Render), or one window of a
+// session (*visit).
+type payer interface {
+	context() context.Context // done when the request must end
+	maxResponse() int64       // the most bytes one response, or one tunnel, may bring
+	addBytes(n int, in bool) bool
+	setLimit(string)
+	cut() string             // the reason of a request that a budget, or a session's window, ended; "" for none
+	denies(host string) bool // the deny lists; host is a hostKey (hosts.go)
+	mark(*Entry)             // whose line it is
+	refuse(host string, port int, reason string)
 }
 
 // Proxy is the forward proxy.
 type Proxy struct {
 	Registry *Registry
+	// Sessions are the browsing sessions; without a session key at the admin port there are never any.
+	Sessions *Sessions
 	// Ports the proxy connects to (default 80 and 443).
 	Ports []int
 	// TestOrigins are exact "host:port" pairs exempt from the port and the address rules: acceptance only, as idp-web's
@@ -86,6 +115,9 @@ func (p *Proxy) init() {
 		if p.Registry == nil {
 			p.Registry = &Registry{}
 		}
+		if p.Sessions == nil {
+			p.Sessions = &Sessions{}
+		}
 		if p.DialTimeout == 0 {
 			p.DialTimeout = 10 * time.Second
 		}
@@ -107,15 +139,15 @@ func (p *Proxy) init() {
 	})
 }
 
-func (p *Proxy) record(rd *Render, host string, port int, decision, reason string, bytes int64, start time.Time) {
+func (p *Proxy) record(who payer, host string, port int, decision, reason string, bytes int64, start time.Time) {
 	if len(host) > 253 {
 		host = host[:253]
 	}
 	e := Entry{Host: host, Port: port, Decision: decision, Reason: reason, Bytes: bytes, MS: time.Since(start).Milliseconds()}
-	if rd != nil {
-		e.Render = rd.id
+	if who != nil {
+		who.mark(&e)
 		if decision == "deny" {
-			rd.refuse(host, port, reason)
+			who.refuse(host, port, reason)
 		}
 	}
 	if decision == "allow" {
@@ -147,22 +179,31 @@ func splitHostPort(hostport, defaultPort string) (string, int, error) {
 	return h, port, nil
 }
 
-// authenticate reads Proxy-Authorization: Basic base64(renderID:token).
-func (p *Proxy) authenticate(r *http.Request) (*Render, string) {
+// authenticate reads Proxy-Authorization: Basic base64(id:token). The credential is a render's or a session's; the two are
+// kept apart, so an id that both have used is still the one whose token it comes with.
+func (p *Proxy) authenticate(r *http.Request) (*Render, *session, string) {
 	h := r.Header.Get("Proxy-Authorization")
 	scheme, rest, _ := strings.Cut(h, " ")
 	if !strings.EqualFold(scheme, "Basic") {
-		return nil, "no_credential"
+		return nil, nil, "no_credential"
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rest))
 	if err != nil {
-		return nil, "no_credential"
+		return nil, nil, "no_credential"
 	}
 	id, token, ok := strings.Cut(string(raw), ":")
 	if !ok {
-		return nil, "no_credential"
+		return nil, nil, "no_credential"
 	}
-	return p.Registry.Lookup(id, []byte(token))
+	rd, why := p.Registry.Lookup(id, []byte(token))
+	if rd != nil {
+		return rd, nil, ""
+	}
+	sn, known := p.Sessions.lookup(id, []byte(token))
+	if known && sn == nil {
+		why = "bad_token"
+	}
+	return nil, sn, why
 }
 
 // ServeHTTP handles CONNECT and absolute-URI forwarding.
@@ -187,40 +228,83 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if perr != nil {
 		host, port = target, 0
 	}
-	rd, why := p.authenticate(r)
-	if rd == nil {
+	rd, sn, why := p.authenticate(r)
+	if rd == nil && sn == nil {
 		p.record(nil, host, port, "deny", why, 0, start)
 		w.Header().Set("Proxy-Authenticate", `Basic realm="idp-browser-proxy"`)
 		http.Error(w, "this proxy serves renders: "+why, http.StatusProxyAuthRequired)
 		return
 	}
+	ctx := r.Context()
+	var who payer // a nil *Render must not sit in it: record() compares it with nil
+	if rd != nil {
+		who = rd
+	}
+	if sn != nil {
+		// before anything of the request is judged: what a page asks for outside its window or over its budget is only counted
+		v, reason, line := p.Sessions.admit(sn, min(MaxAllSessionConns, p.MaxConns/2))
+		if v == nil {
+			p.turnAway(w, sn, host, port, reason, line, start)
+			return
+		}
+		defer v.release()
+		c, cancel := context.WithCancel(ctx) // the lookup too ends with the window
+		defer cancel()
+		defer context.AfterFunc(v.context(), cancel)()
+		who, ctx = v, c
+	}
 	if perr != nil {
-		p.record(rd, host, port, "deny", "bad_host", 0, start)
+		p.record(who, host, port, "deny", "bad_host", 0, start)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if r.Method != http.MethodConnect && (r.URL.Scheme != "http" || r.URL.Host == "") {
-		p.record(rd, host, port, "deny", "bad_host", 0, start)
+		p.record(who, host, port, "deny", "bad_host", 0, start)
 		http.Error(w, "this is a proxy: use an absolute http:// URI or CONNECT", http.StatusBadRequest)
 		return
 	}
-	if ok, reason := rd.admit(); !ok {
-		p.record(rd, host, port, "deny", reason, 0, start)
-		http.Error(w, "the render's budget is used up: "+reason, http.StatusTooManyRequests)
-		return
+	if rd != nil {
+		if ok, reason := rd.admit(); !ok {
+			p.record(rd, host, port, "deny", reason, 0, start)
+			http.Error(w, "the render's budget is used up: "+reason, http.StatusTooManyRequests)
+			return
+		}
 	}
 	// the address rules, before anything is resolved or dialed
-	ips, reason := p.check(r.Context(), host, port)
+	ips, reason := p.check(ctx, host, port, who.denies)
 	if reason != "" {
-		p.record(rd, host, port, "deny", reason, 0, start)
+		if sn != nil && reason == "unresolved" && who.cut() != "" {
+			reason = who.cut()
+		}
+		p.record(who, host, port, "deny", reason, 0, start)
 		http.Error(w, "the browser may not reach "+host+": "+reason, http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodConnect {
-		p.connect(w, r, rd, host, port, ips, start)
+		p.connect(w, r, who, host, port, ips, start)
 		return
 	}
-	p.forward(w, r, rd, host, port, ips, start)
+	p.forward(w, r, who, host, port, ips, start)
+}
+
+// turnAway answers a request of a session that was not admitted.
+func (p *Proxy) turnAway(w http.ResponseWriter, s *session, host string, port int, reason string, line bool, start time.Time) {
+	p.Denied.Add(1)
+	if line {
+		if len(host) > 253 {
+			host = host[:253]
+		}
+		p.Audit.Audit(Entry{Render: s.id, Session: s.tag, Tenant: s.tenant, Host: host, Port: port, Decision: "deny", Reason: reason, MS: time.Since(start).Milliseconds()})
+	}
+	status := http.StatusTooManyRequests // a budget
+	switch reason {
+	case "expired":
+		status = http.StatusProxyAuthRequired
+		w.Header().Set("Proxy-Authenticate", `Basic realm="idp-browser-proxy"`)
+	case "window_closed", "limit_connections", "limit_all_connections":
+		status = http.StatusServiceUnavailable
+	}
+	http.Error(w, "the session may not use the network now: "+reason, status)
 }
 
 func (p *Proxy) portAllowed(port int) bool {
@@ -234,8 +318,9 @@ func (p *Proxy) portAllowed(port int) bool {
 
 // check applies the port rule and the address rules to host:port and returns the addresses that may be dialed, or the
 // reason why none may. Every address that came back must be public: a name with one private answer among its public
-// ones is a name an attacker controls (the same rule as idp-web's checkedDial).
-func (p *Proxy) check(ctx context.Context, host string, port int) ([]netip.Addr, string) {
+// ones is a name an attacker controls (the same rule as idp-web's checkedDial). A host that denies names is refused before
+// it is looked up.
+func (p *Proxy) check(ctx context.Context, host string, port int, denies func(string) bool) ([]netip.Addr, string) {
 	exempt := p.TestOrigins[net.JoinHostPort(strings.ToLower(host), strconv.Itoa(port))]
 	if !exempt && !p.portAllowed(port) {
 		return nil, "port"
@@ -247,6 +332,9 @@ func (p *Proxy) check(ctx context.Context, host string, port int) ([]netip.Addr,
 			return nil, "not_public"
 		}
 		return nil, "bad_host"
+	}
+	if denies(hostKey(a)) {
+		return nil, "denied_host"
 	}
 	var ips []netip.Addr
 	if a.IP.IsValid() {
@@ -278,10 +366,15 @@ func (p *Proxy) dial(ctx context.Context, ips []netip.Addr, port int) (net.Conn,
 	return dialRace(ctx, dial, p.DialFamily, ips, port)
 }
 
-func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, rd *Render, host string, port int, ips []netip.Addr, start time.Time) {
-	up, err := p.dial(rd.ctx, ips, port)
+func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, who payer, host string, port int, ips []netip.Addr, start time.Time) {
+	_, inSession := who.(*visit)
+	up, err := p.dial(who.context(), ips, port)
 	if err != nil {
-		p.record(rd, host, port, "deny", "upstream", 0, start)
+		reason := "upstream"
+		if inSession && who.cut() != "" {
+			reason = who.cut()
+		}
+		p.record(who, host, port, "deny", reason, 0, start)
 		http.Error(w, "the origin did not answer", http.StatusBadGateway)
 		return
 	}
@@ -298,18 +391,18 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, rd *Render, host
 	}
 	_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	deadline := time.Now().Add(p.MaxLifetime)
-	if d, ok := rd.ctx.Deadline(); ok && d.Before(deadline) {
+	if d, ok := who.context().Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	_ = c.SetDeadline(deadline)
 	_ = up.SetDeadline(deadline)
 	var in, out atomic.Int64
-	stop := context.AfterFunc(rd.ctx, func() { c.Close(); up.Close() }) // the render's deadline, its end, or its byte budget
+	stop := context.AfterFunc(who.context(), func() { c.Close(); up.Close() }) // the render's deadline, its end, or its byte budget; a session's window closing
 	defer stop()
-	perTunnel := rd.limits.MaxResponseBytes
+	perTunnel := who.maxResponse()
 	done := make(chan struct{}, 2)
 	go func() { // client -> origin; the client finishing sending is a half-close, the origin may still answer
-		copyCounted(up, c, func(n int) bool { out.Add(int64(n)); return rd.addBytes(n, false) })
+		copyCounted(up, c, func(n int) bool { out.Add(int64(n)); return who.addBytes(n, false) })
 		if tc, ok := up.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
@@ -318,10 +411,10 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, rd *Render, host
 	go func() { // origin -> client; the origin finishing, or its response budget, ends the whole tunnel
 		copyCounted(c, up, func(n int) bool {
 			if in.Add(int64(n)) > perTunnel {
-				rd.setLimit("response")
+				who.setLimit("response")
 				return false
 			}
-			return rd.addBytes(n, true)
+			return who.addBytes(n, true)
 		})
 		_ = c.Close()
 		_ = up.Close()
@@ -332,13 +425,12 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, rd *Render, host
 	_ = c.Close()
 	_ = up.Close()
 	reason := "ok"
-	switch {
-	case rd.limitHit() == "bytes":
-		reason = "limit_bytes"
-	case in.Load() > perTunnel:
+	if cut := who.cut(); cut != "" {
+		reason = cut
+	} else if in.Load() > perTunnel {
 		reason = "limit_response"
 	}
-	p.record(rd, host, port, "allow", reason, in.Load()+out.Load(), start)
+	p.record(who, host, port, "allow", reason, in.Load()+out.Load(), start)
 }
 
 // copyCounted copies src to dst, telling count the size of every chunk; count returning false stops the copy.
@@ -364,7 +456,7 @@ var hopHeaders = []string{"Proxy-Connection", "Proxy-Authenticate", "Proxy-Autho
 
 // forward makes one plain-HTTP request for the browser. The response is refused when it announces more than the
 // per-response budget and cut when it turns out to have more; either way the render is told.
-func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rd *Render, host string, port int, ips []netip.Addr, start time.Time) {
+func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, who payer, host string, port int, ips []netip.Addr, start time.Time) {
 	tr := &http.Transport{
 		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return p.dial(ctx, ips, port) }, // the checked addresses, never a second lookup
 		DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, Proxy: nil,
@@ -372,8 +464,23 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rd *Render, host
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stop := context.AfterFunc(rd.ctx, cancel)
+	stop := context.AfterFunc(who.context(), cancel)
 	defer stop()
+	_, inSession := who.(*visit)
+	if inSession {
+		// A window that closes must also free a request that waits for the browser to send or to read: its connection gets a
+		// deadline in the past, and so is of no use afterwards.
+		rc := http.NewResponseController(w)
+		free := context.AfterFunc(who.context(), func() {
+			_ = rc.SetReadDeadline(time.Unix(1, 0))
+			_ = rc.SetWriteDeadline(time.Unix(1, 0))
+		})
+		defer func() {
+			if !free() {
+				panic(http.ErrAbortHandler)
+			}
+		}()
+	}
 	out := r.Clone(ctx)
 	out.RequestURI = ""
 	for _, h := range hopHeaders {
@@ -381,25 +488,25 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rd *Render, host
 	}
 	var sent atomic.Int64
 	if r.Body != nil && r.Body != http.NoBody {
-		out.Body = io.NopCloser(&countingReader{r: r.Body, count: func(n int) bool { sent.Add(int64(n)); return rd.addBytes(n, false) }})
+		out.Body = io.NopCloser(&countingReader{r: r.Body, count: func(n int) bool { sent.Add(int64(n)); return who.addBytes(n, false) }})
 	}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
 		reason := "upstream"
-		if rd.ctx.Err() != nil {
+		if who.context().Err() != nil {
 			reason = "deadline"
-			if rd.limitHit() == "bytes" {
-				reason = "limit_bytes"
+			if cut := who.cut(); cut != "" {
+				reason = cut
 			}
 		}
-		p.record(rd, host, port, "deny", reason, sent.Load(), start)
+		p.record(who, host, port, "deny", reason, sent.Load(), start)
 		http.Error(w, "the origin did not answer", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
-	if resp.ContentLength > rd.limits.MaxResponseBytes {
-		rd.setLimit("response")
-		p.record(rd, host, port, "deny", "limit_response", sent.Load(), start)
+	if resp.ContentLength > who.maxResponse() {
+		who.setLimit("response")
+		p.record(who, host, port, "deny", "limit_response", sent.Load(), start)
 		http.Error(w, "the response is larger than the render may receive", http.StatusBadGateway)
 		return
 	}
@@ -413,18 +520,20 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rd *Render, host
 	}
 	w.WriteHeader(resp.StatusCode)
 	var got int64
-	over := ""
+	over, whole := "", false
 	buf := make([]byte, 32<<10)
 	for over == "" {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			got += int64(n)
 			switch {
-			case got > rd.limits.MaxResponseBytes:
-				rd.setLimit("response")
+			case got > who.maxResponse():
+				who.setLimit("response")
 				over = "limit_response"
-			case !rd.addBytes(n, true):
-				over = "limit_bytes"
+			case !who.addBytes(n, true):
+				if over = who.cut(); over == "" {
+					over = "limit_bytes"
+				}
 			default:
 				if _, werr := w.Write(buf[:n]); werr != nil {
 					over = "client"
@@ -432,15 +541,19 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rd *Render, host
 			}
 		}
 		if rerr != nil {
+			whole = rerr == io.EOF
 			break
 		}
 	}
+	if inSession && !whole && (over == "" || over == "client") && who.cut() != "" {
+		over = who.cut() // the window closed on it, or the page or the session was over by another request
+	}
 	reason := "ok"
-	if over == "limit_response" || over == "limit_bytes" {
+	if over != "" && over != "client" {
 		reason = over
 	}
-	p.record(rd, host, port, "allow", reason, sent.Load()+got, start)
-	if over == "limit_response" || over == "limit_bytes" {
+	p.record(who, host, port, "allow", reason, sent.Load()+got, start)
+	if reason != "ok" {
 		panic(http.ErrAbortHandler) // the browser must see a broken response, not a short one that looks complete
 	}
 }
