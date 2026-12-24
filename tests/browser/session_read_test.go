@@ -360,6 +360,7 @@ func TestSessionAStormOfRequestsIsCutAndSaysSo(t *testing.T) {
 
 // While the page is read the window is still open: the manager closes it when it has the answer. This page's worker waits until
 // the page's own thread is busy being read, and the page changes its address all the time, so that it is read again and again.
+// It stops at 3000 requests: each refused one costs the browser memory, and on a CI runner an endless storm reached the session's limit of memory before the page was read.
 func TestSessionAStormWhileThePageIsReadIsCutToo(t *testing.T) {
 	r := newSession(t, sopts{})
 	r.html("alpha.test/", `<body>READ ME<script>
@@ -370,7 +371,7 @@ addEventListener('load', () => setTimeout(() => { setInterval(() => { w.postMess
 	r.mux.HandleFunc("alpha.test/w.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript")
 		fmt.Fprintf(w, `let last = 0, i = 0; onmessage = () => { last = performance.now() };
-setInterval(() => { if (i || last && performance.now() - last > 70) for (let k = 0; k < 50; k++) fetch('https://ads.test:%s/ping?' + i++, {mode: 'no-cors'}).catch(() => {}) }, 5)`, r.https)
+setInterval(() => { if (i < 3000 && (i || last && performance.now() - last > 70)) for (let k = 0; k < 50; k++) fetch('https://ads.test:%s/ping?' + i++, {mode: 'no-cors'}).catch(() => {}) }, 5)`, r.https)
 	})
 	r.html("ads.test/ping", ``)
 	p := r.goTo(r.s("alpha.test/"))
