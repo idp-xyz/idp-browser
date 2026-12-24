@@ -1,0 +1,99 @@
+# The session pods of layer 2 (ADR-0001 D20 to D26, D37): each holds one Chromium for ONE browsing session. replicas is how many sessions there can be
+# at once. The session manager deletes a pod after its session, whatever the pod says, and this Deployment makes a new one; nothing else is done
+# with the Deployment, so a change of the number needs no restart of the manager. The quota of namespace.yaml is twice what these pods take.
+#
+# What runs in here reads pages that anybody may have written: the pod has no Secret, no token of the cluster, no DNS and no way out but the
+# egress proxy, and nobody reaches it but the manager (networkpolicy.yaml).
+#
+# What the operator creates before applying (docs/RUNBOOK.md 2.1), in THIS namespace:
+#   ConfigMap idp-browser-session-manager-key   key manager.pub: the PUBLIC half of the manager's signing key (PEM, Ed25519)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: idp-browser-session
+  namespace: idp-browser-sessions
+  labels:
+    app.kubernetes.io/component: session
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate                             # a new version ends the sessions of the pods it replaces
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: session
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: session
+    spec:
+      runtimeClassName: gvisor                      # replaced by kustomization.yaml from settings.yaml
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15             # to kill the browser; the manager deletes without any
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10600
+        runAsGroup: 10600
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: session
+          image: idp-browser                        # the renderer's image: it has both programs
+          command: ["/idp-browser-session"]
+          ports:
+            - name: messages
+              containerPort: 8591
+          env:
+            - name: IDP_BROWSER_SESSION_LISTEN
+              value: "0.0.0.0:8591"
+            - name: IDP_BROWSER_PRIVATE_NETWORK     # the NetworkPolicy lets only the session manager reach it
+              value: "true"
+            - name: IDP_BROWSER_SESSION_MANAGER_KEY_FILE
+              value: /etc/idp/manager/manager.pub
+            - name: POD_UID                         # what the manager's messages are bound to: the identity the cluster API has for this pod
+              valueFrom:
+                fieldRef: {fieldPath: metadata.uid}
+            # every directory that can be written to, which are the emptyDir volumes below: the pod does not start when there is another one, or
+            # when one is not empty (ADR-0001 D37)
+            - name: IDP_BROWSER_SESSION_WRITABLE_DIRS
+              value: "/profile,/tmp,/dev/shm"
+            - name: IDP_BROWSER_NO_SANDBOX          # as the renderer: the RuntimeClass is the sandbox (ADR-0001 D9)
+              value: "true"
+            - name: IDP_BROWSER_ISOLATED_BY          # replaced by kustomization.yaml from settings.yaml
+              value: gvisor
+          readinessProbe:
+            httpGet: {path: /v1/identity, port: messages}     # it listens once its browser is up. A container that is started again in the same pod exits before that
+            periodSeconds: 3
+            timeoutSeconds: 3
+          livenessProbe:                            # generous: a page may keep the processor busy, and a restart ends the session
+            httpGet: {path: /v1/identity, port: messages}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 4Gi}         # the renderer's. The browser may grow by 1.5 GiB (IDP_BROWSER_SESSION_MEMORY_MB), /tmp and /dev/shm count too
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - {name: profile, mountPath: /profile}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: manager-key, mountPath: /etc/idp/manager, readOnly: true}
+      volumes:
+        # On the node's disk, not medium: Memory. The mark that says that this pod has had its session is in here, and has to be there when the
+        # container is started again in the same pod. A volume of the pod outlives its containers; gVisor can keep one in memory inside of
+        # its sandbox instead, which was not shown to (ADR-0001 D37). It goes with the pod.
+        - name: profile
+          emptyDir: {sizeLimit: 2Gi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+        - name: shm                                 # in place of the one of the runtime, which is as large and is the pod's too: so all that can be written to is named here
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: manager-key
+          configMap:
+            name: idp-browser-session-manager-key   # created by the operator: a public key

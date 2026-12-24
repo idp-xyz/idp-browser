@@ -2,7 +2,9 @@
 
 The browser of the IDP TELOS platform: a render pool that idp-web uses to read pages whose text is made by JavaScript (layer 1), later browsing sessions and member takeover (layers 2 and 3). Plan: the platform repository, `docs/adr/browser-capability-plan.md`.
 
-This repository holds **layer 1** (tasks L1-1 and L1-2 of the plan): the render pool and the browser egress proxy. Of layer 2 (`docs/adr/browser-layer2-design.md` in the platform repository) it holds the proxy's half, registrations for browsing sessions (ADR-0001 D15 to D19; off until a session key is configured), the **session pod** (D20 to D26): one Chromium for one browsing session, driven step by step, and the **session manager** (D27 to D33): the MCP server whose tools an agent browses with, which drives the pods and the proxy's windows. It finds pods by a static list; finding and deleting them on Kubernetes is the next batch (L2-3b). Nothing deploys any of the three yet.
+This repository holds **layer 1** (tasks L1-1 and L1-2 of the plan): the render pool and the browser egress proxy. Of layer 2 (`docs/adr/browser-layer2-design.md` in the platform repository) it holds the proxy's half, registrations for browsing sessions (ADR-0001 D15 to D19; off until a session key is configured), the **session pod** (D20 to D26): one Chromium for one browsing session, driven step by step, and the **session manager** (D27 to D33): the MCP server whose tools an agent browses with, which drives the pods and the proxy's windows. On Kubernetes (D34 to D39) it finds the pods through the cluster API, deletes each one after its session, and ends a session whose pod is gone; elsewhere it has a static list.
+
+The manifests in `deploy/kubernetes/` have all three. As shipped no tenant may browse. The manifests of layer 2 have not been applied to a cluster yet. Compose has none of it, and the platform's gateway does not know the session manager, so nobody can call it: that is batch L2-4b.
 
 ```
 idp-web ──POST /render (signed, ES256)──▶ idp-browser ──▶ Chromium (one browser context per render)
@@ -14,9 +16,9 @@ idp-web ──POST /render (signed, ES256)──▶ idp-browser ──▶ Chromi
 | Binary | What it is | Image |
 |---|---|---|
 | `cmd/idp-browser` | the renderer: `POST /render {url, timeoutMs, maxBytes}`, the pool of Chromium processes (chromedp) | `idp-browser`: a pinned Chromium (chromedp `headless-shell`) and the binary, no shell |
-| `cmd/idp-browser-proxy` | the egress proxy: CONNECT and plain-HTTP forwarding to public addresses only | `idp-browser-proxy`: one static binary |
+| `cmd/idp-browser-proxy` | the egress proxy: CONNECT and plain-HTTP forwarding to public addresses only | `idp-browser-proxy`: two static binaries, this one and the session manager, nothing else |
 | `cmd/idp-browser-session` | a session pod: open an address a member confirmed, read the page with numbered links, follow them, go back, extract the text. One process serves one session and exits | in `idp-browser`, next to the renderer (`--entrypoint /idp-browser-session`) |
-| `cmd/idp-browser-sessions` | the session manager: `POST /mcp` for the platform's gateway, the table of sessions, quotas and budgets, the text the model reads. No browser, one replica | none yet (L2-3b) |
+| `cmd/idp-browser-sessions` | the session manager: `POST /mcp` for the platform's gateway, the table of sessions, quotas and budgets, the text the model reads. No browser, one replica | in `idp-browser-proxy`, next to the proxy (`--entrypoint /idp-browser-sessions`) |
 
 Why two binaries and not a mode of one: the renderer pod may reach only the proxy and the proxy pod may reach the internet and not the cluster (NetworkPolicy); one pod cannot have both rules, and the pod that is on the internet should not carry a browser (ADR-0001 D3).
 
@@ -29,7 +31,7 @@ Failure: `{"error": {"code": "<reason code>", "message": "..."}}` with 400 `inva
 
 ## The tools of the session manager
 
-`POST /mcp`, MCP 2026-07-28 (`server/discover`, `tools/list`, `tools/call`; one JSON answer), behind idp-mcp's gateway, which prefixes the names (`browser__browser_open`). Every `tools/call` must carry the gateway's caller assertion (`internal/mcp`, copied from idp-web); there is no mode without. Arguments are exactly these fields, a session being 32 hex digits, a ref `e1` to `e99999`. The form of an address is judged before a session is spent on it (`internal/confirm`, the pod's rule too):
+`POST /mcp`, MCP 2026-07-28 (`server/discover`, `tools/list`, `tools/call`; one JSON answer), behind idp-mcp's gateway, which prefixes the names (`browser__browser_open`). Every `tools/call` must carry the gateway's caller assertion (`internal/mcp`, copied from idp-web); there is no mode without. Arguments are exactly these fields, a session being 32 hex digits, a ref `e1` to `e99999`. The form of an address is judged before a session is spent on it (`internal/confirm`, the pod's rule too): one that a browser would open otherwise than it is written is `bad_address`, with the form to ask for, where there is one. That goes for the segments `.` and `..` of a path as well, percent-encoded ones too: `/a/../b` is refused and `/b` offered; and a host is never percent-encoded: `https://%D0%B0pple.com` is refused and `https://xn--pple-43d.com/` offered (D38).
 
 | Tool | Arguments | What it does | Member confirms | Page-visible | Window at the proxy |
 |---|---|---|---|---|---|
@@ -100,7 +102,7 @@ A **page**: `{"url", "title", "status", "generation", "pageVisible", "sameDocume
 
 An **error**: `{"error": {"code", "host"?, "address"?, "detail"?, "ended"?, "pageVisible"?}}`. `pageVisible` goes by the kind of the message: true for `open`, `navigate`, `follow`, `back` and `scroll` as soon as the signature holds, refusals included, because the manager opens the window before it sends them and a page that keeps trying sees that. The manager counts by kind.
 
-For the manager: sign for 30 s, not 60 (a clock that is a few seconds off would make it `valid_too_long`). Going back from an https page to an earlier http page of the same site is a `downgrade` and is refused: the tool's text has to say so. A pod is claimed once for good: it leaves a file `claimed` in its profile directory and does not start on that directory again. One that is killed before any claim leaves the browser's files there and does not start again either: delete pods that never become ready, not only used ones.
+For the manager: sign for 30 s, not 60 (a clock that is a few seconds off would make it `valid_too_long`). Going back from an https page to an earlier http page of the same site is a `downgrade` and is refused: the tool's text has to say so. A pod is claimed once for good: it leaves a file `claimed` in its profile directory and does not start on that directory again. One that is killed before any claim leaves the browser's files there and does not start again either: delete pods that never become ready, not only used ones. On Kubernetes the manager here does both.
 
 | HTTP | Codes |
 |---|---|
@@ -126,7 +128,7 @@ For the manager: sign for 30 s, not 60 (a clock that is a few seconds off would 
 
 - `docs/adr/ADR-0001-browser-design.md`: the decisions, with the removal table (each control removed once, the test that fails).
 - `docs/RUNBOOK.md`: deployment, settings, the Chromium image and its updates, failure table.
-- `deploy/kubernetes/`: the manifests (namespace `idp-browser`, RuntimeClass as a setting, NetworkPolicy).
+- `deploy/kubernetes/`: the manifests of both layers (the namespaces `idp-browser` and `idp-browser-sessions`, RuntimeClass as a setting, NetworkPolicy, the one Role: get, list and delete on the session pods). What an operator creates before applying them: RUNBOOK 2 and 2.1.
 
 ## Licences
 

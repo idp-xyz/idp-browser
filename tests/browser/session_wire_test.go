@@ -255,7 +255,8 @@ func TestSessionOneActionAtATimeAndCloseAtAnyTime(t *testing.T) {
 	r.refused(wire.PathSnapshot, wire.Empty{}, wire.SessionEnded)
 }
 
-// The binary of the image: it needs its key and its directories, takes one session, and exits when that is over.
+// The binary of the image, in a container as it is deployed: the root is read-only, and the three directories are all that can be written to. It
+// needs its key and its directories, takes one session, and exits when that is over.
 func TestSessionTheProcessServesOneSessionAndExits(t *testing.T) {
 	const binary = "/idp-browser-session"
 	if _, err := os.Stat(binary); err != nil {
@@ -264,14 +265,19 @@ func TestSessionTheProcessServesOneSessionAndExits(t *testing.T) {
 	r := newSession(t, sopts{fresh: true})
 	r.html("alpha.test/", `HERE <a href="/x">x</a>`)
 	der, _ := x509.MarshalPKIXPublicKey(r.signer.Key.Public())
-	dir := t.TempDir()
-	key, profile := filepath.Join(dir, "manager.pub"), filepath.Join(dir, "profile")
-	_ = os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600)
-	_ = os.Mkdir(profile, 0o700)
+	r.pod.End(wire.EndStop) // the one of the harness, whose files are in /tmp
+	_ = os.RemoveAll(filepath.Dir(r.cfg.ProfileDir))
+	const profile, dirs = "/profile", "/profile,/tmp,/dev/shm"
+	for _, d := range strings.Split(dirs, ",") {
+		if left, err := os.ReadDir(d); err != nil || len(left) > 0 {
+			t.Fatalf("%s is not as in a new container: %v %v", d, left, err)
+		}
+	}
+	defer os.Remove(profile + "/claimed")
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := l.Addr().String()
 	l.Close()
-	env := map[string]string{"IDP_BROWSER_SESSION_LISTEN": addr, "IDP_BROWSER_SESSION_MANAGER_KEY_FILE": key, "IDP_BROWSER_SESSION_WRITABLE_DIRS": profile,
+	env := map[string]string{"IDP_BROWSER_SESSION_LISTEN": addr, "IDP_BROWSER_SESSION_MANAGER_KEY_FILE": "/proc/self/fd/3", "IDP_BROWSER_SESSION_WRITABLE_DIRS": dirs,
 		"IDP_BROWSER_PROFILE_DIR": profile, "IDP_BROWSER_CHROME": chromePath(), "IDP_BROWSER_TEST_ORIGINS": "alpha.test:" + r.http, "POD_UID": "uid-1"}
 	run := func(change map[string]string) (*exec.Cmd, *bytes.Buffer) {
 		cmd, out := exec.Command(binary), &bytes.Buffer{}
@@ -283,27 +289,42 @@ func TestSessionTheProcessServesOneSessionAndExits(t *testing.T) {
 			}
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
+		key, w, err := os.Pipe() // there is no place for a file that would not count as something left
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer key.Close()
+		_ = pem.Encode(w, &pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		w.Close()
+		cmd.ExtraFiles = []*os.File{key}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		return cmd, out
 	}
+	const left = "/tmp/left"
 	for name, c := range map[string]struct {
 		change map[string]string
 		status int
 		says   string
 	}{
-		"no key":            {map[string]string{"IDP_BROWSER_SESSION_MANAGER_KEY_FILE": ""}, 2, "MANAGER_KEY_FILE"},
-		"no directories":    {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": ""}, 2, "WRITABLE_DIRS"},
-		"not the profile":   {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": "/dev/shm"}, 2, "profile"},
-		"an open address":   {map[string]string{"IDP_BROWSER_SESSION_LISTEN": "0.0.0.0:0"}, 2, "PRIVATE_NETWORK"},
-		"something is left": {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": profile + "," + dir}, 1, "not empty"},
-		"a wrong name":      {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": profile + "," + dir + "/tpm"}, 1, "no such file"},
+		"no key":                   {map[string]string{"IDP_BROWSER_SESSION_MANAGER_KEY_FILE": ""}, 2, "MANAGER_KEY_FILE"},
+		"no directories":           {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": ""}, 2, "WRITABLE_DIRS"},
+		"not the profile":          {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": "/dev/shm"}, 2, "profile"},
+		"an open address":          {map[string]string{"IDP_BROWSER_SESSION_LISTEN": "0.0.0.0:0"}, 2, "PRIVATE_NETWORK"},
+		"something is left":        {nil, 1, "not empty"},
+		"a wrong name":             {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": dirs + ",/tpm"}, 1, "no such file"},
+		"one that is not named":    {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": "/profile,/tmp"}, 1, "/dev/shm (tmpfs) can be written to"},
+		"another one is not named": {map[string]string{"IDP_BROWSER_SESSION_WRITABLE_DIRS": "/profile,/dev/shm"}, 1, "/tmp (tmpfs) can be written to"},
 	} {
+		if name == "something is left" {
+			_ = os.WriteFile(left, nil, 0o600)
+		}
 		cmd, out := run(c.change)
 		late := time.AfterFunc(15*time.Second, func() { _ = cmd.Process.Kill() }) // it did start
 		_ = cmd.Wait()
 		late.Stop()
+		_ = os.Remove(left)
 		if cmd.ProcessState.ExitCode() != c.status || !strings.Contains(out.String(), c.says) {
 			t.Errorf("%s: %d %s", name, cmd.ProcessState.ExitCode(), out)
 		}
@@ -318,7 +339,8 @@ func TestSessionTheProcessServesOneSessionAndExits(t *testing.T) {
 			resp.Body.Close()
 			break
 		} else if i > 300 {
-			t.Fatalf("%v\n%s", err, out)
+			mounts, _ := os.ReadFile("/proc/self/mountinfo")
+			t.Fatalf("%v\n%s\n%s", err, out, mounts)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

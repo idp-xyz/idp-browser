@@ -1,6 +1,8 @@
-# The egress proxy image: one static binary, nothing else. It is the only pod of the component that may reach the
-# internet, so it carries no browser and no userland (ADR-0001 D10).
+# The image of what is trusted and runs no browser: the egress proxy, and the session manager of layer 2, which is started from the same image
+# with another command and another user (deploy/kubernetes/sessions.yaml). Two static binaries, nothing else. The proxy is the only pod of the
+# component that may reach the internet, so the image has no Chromium and no userland (ADR-0001 D10, D34).
 FROM scratch
 COPY idp-browser-proxy /idp-browser-proxy
+COPY idp-browser-sessions /idp-browser-sessions
 USER 10601:10601
 ENTRYPOINT ["/idp-browser-proxy"]

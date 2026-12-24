@@ -5,6 +5,7 @@ package confirm
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -43,7 +44,7 @@ func Parse(raw string, o addr.Options) (Target, error) {
 	}
 	t := Target{Address: a}
 	if has {
-		t.Fragment = "#" + frag
+		t.Fragment = "#" + inFragment.Replace(frag)
 	}
 	if len(t.URL()) > addr.MaxURL {
 		return Target{}, addr.ErrRefused
@@ -63,18 +64,23 @@ func split(raw string) (front, tail string) {
 	return raw, ""
 }
 
-// encoded is raw with the characters percent-encoded that a path may not hold as they are. net/url would do it too, but it decodes
-// the whole path first and encodes it again: a %2F next to one of them would become a slash.
+// encoded is raw with the characters percent-encoded that a browser does not leave as they are in a path and in a query. In a path net/url
+// would do it too, but it decodes the whole path first and encodes it again: a %2F next to one of them would become a slash.
 func encoded(raw string) string {
 	front, tail := split(raw)
 	path, query, has := strings.Cut(tail, "?")
 	if has {
-		query = "?" + query
+		query = "?" + inQuery.Replace(query)
 	}
 	return front + inPath.Replace(path) + query
 }
 
-var inPath = strings.NewReplacer(`"`, "%22", "<", "%3C", ">", "%3E", "^", "%5E", "`", "%60", "{", "%7B", "|", "%7C", "}", "%7D")
+// The three parts have a list each (WHATWG URL, the percent-encode sets of http and https); tests/browser compares them with Chromium.
+var (
+	inPath     = strings.NewReplacer(`"`, "%22", "<", "%3C", ">", "%3E", "^", "%5E", "`", "%60", "{", "%7B", "|", "%7C", "}", "%7D")
+	inQuery    = strings.NewReplacer(`"`, "%22", "'", "%27", "<", "%3C", ">", "%3E")
+	inFragment = strings.NewReplacer(`"`, "%22", "<", "%3C", ">", "%3E", "`", "%60")
+)
 
 // Refusal is why Typed did not take an address.
 type Refusal struct {
@@ -86,18 +92,19 @@ type Refusal struct {
 
 // Typed reads an address that a member has seen and confirmed, or is to see (T10). The differences nobody would see, or care
 // about, are normalised: a missing slash, the case of the host, a default port. What could make the address look like another one
-// is refused: anything outside ASCII, control characters, spaces, backslashes, userinfo; and an address of which anything behind the
-// host would be opened otherwise than it is written, a missing first slash aside. The refusal carries the form that can be asked
-// for instead, with the host in punycode, so that the member confirms what will be opened.
+// is refused: anything outside ASCII, control characters, spaces, backslashes, userinfo, a percent-encoded host; and an address of which
+// anything else would be opened otherwise than it is written: a host with a dot at its end, a query with a quotation mark, the segments
+// "." and ".." of a path, which a browser works off by itself. The refusal carries the form that can be asked for instead, with the host
+// in punycode, so that the member confirms what will be opened.
 func Typed(raw string, o addr.Options) (Target, *Refusal) {
-	odd := !utf8.ValidString(raw) || strings.ContainsFunc(raw, func(c rune) bool { return c <= ' ' || c == '\\' || c >= 0x7f })
+	front, tail := split(raw)
+	odd := !utf8.ValidString(raw) || strings.ContainsFunc(raw, func(c rune) bool { return c <= ' ' || c == '\\' || c >= 0x7f }) || strings.Contains(front, "%")
 	if !odd {
 		t, err := Parse(raw, o)
-		_, tail := split(raw)
 		if !strings.HasPrefix(tail, "/") {
 			tail = "/" + tail
 		}
-		if err == nil && t.Path+t.Fragment == tail {
+		if err == nil && t.at(front) && t.Path+t.Fragment == tail && undotted(tail) == tail {
 			return t, nil
 		}
 		if u, perr := url.Parse(raw); err != nil && (perr != nil || u.User == nil) {
@@ -111,6 +118,13 @@ func Typed(raw string, o addr.Options) (Target, *Refusal) {
 	return Target{}, no
 }
 
+// at says whether front, the scheme and the host as they were written, are those of t, but for the case and a default port.
+func (t Target) at(front string) bool {
+	want := strings.TrimSuffix(t.Address.URL(), t.Path)
+	front = strings.ToLower(front)
+	return front == want || front == want+":"+strconv.Itoa(t.Port)
+}
+
 // isAddress: http or https with a host, so what is wrong with it is where it leads and not how it is written.
 func isAddress(raw string) bool {
 	u, err := url.Parse(raw)
@@ -118,8 +132,9 @@ func isAddress(raw string) bool {
 }
 
 // plain writes raw as a browser would read it: white space around it and line breaks in it gone, backslashes as slashes,
-// userinfo dropped, everything outside ASCII, spaces and control characters percent-encoded. A host outside ASCII is left for
-// internal/addr, which writes it in punycode or refuses it. "" when nothing sensible is left.
+// userinfo dropped, the percent-encoding of the host undone, everything outside ASCII behind it, spaces and control characters
+// percent-encoded, the dot segments worked off. A host outside ASCII is left for internal/addr, which writes it in punycode or refuses it.
+// "" when nothing sensible is left.
 func plain(raw string) string {
 	if len(raw) > addr.MaxURL || !utf8.ValidString(raw) {
 		return ""
@@ -140,6 +155,16 @@ func plain(raw string) string {
 	}
 	host, tail := rest[:end], rest[end:]
 	host = host[strings.LastIndexByte(host, '@')+1:]
+	if strings.Contains(host, "%") {
+		name, port, has := strings.Cut(host, ":")
+		name, _ = url.PathUnescape(name)                // "" when it is none, which is no host either
+		if strings.ContainsAny(name, `/?#@:[]%`+"\\") { // no name of a host has these: a browser opens nothing
+			return ""
+		}
+		if host = name; has {
+			host += ":" + port
+		}
+	}
 	host = strings.Map(func(c rune) rune { // invisible characters: a browser's IDNA mapping drops them too
 		if unicode.Is(unicode.Cf, c) {
 			return -1
@@ -155,5 +180,34 @@ func plain(raw string) string {
 			b.WriteByte(c)
 		}
 	}
-	return strings.ToLower(scheme) + "://" + host + b.String()
+	return strings.ToLower(scheme) + "://" + host + undotted(b.String())
+}
+
+// undotted is what stands behind a host, its path as a browser asks for it: the segments "." and ".." are worked off, percent-encoded
+// ones too (WHATWG URL, the path state). An encoded slash is no slash there, and "..." is a name.
+func undotted(tail string) string {
+	end := strings.IndexAny(tail, "?#")
+	if end < 0 {
+		end = len(tail)
+	}
+	path, rest := tail[:end], tail[end:]
+	if !strings.HasPrefix(path, "/") {
+		return tail
+	}
+	segments := strings.Split(path[1:], "/")
+	var out []string
+	for i, s := range segments {
+		dots := strings.ReplaceAll(strings.ToLower(s), "%2e", ".")
+		if dots != "." && dots != ".." {
+			out = append(out, s)
+			continue
+		}
+		if dots == ".." && len(out) > 0 {
+			out = out[:len(out)-1]
+		}
+		if i == len(segments)-1 { // what is left is a directory, with its slash
+			out = append(out, "")
+		}
+	}
+	return "/" + strings.Join(out, "/") + rest
 }

@@ -9,7 +9,9 @@
 //	IDP_BROWSER_SESSION_WRITABLE_DIRS    every directory of the container that can be written to, comma-separated, for example
 //	                                     /profile,/tmp,/dev/shm. Required: the pod does not start when one of them is not there or
 //	                                     not empty. The profile directory has to be one of them: it gets a file "claimed" with the
-//	                                     claim, which stays, so that a pod that has had its session does not start again on it
+//	                                     claim, which stays, so that a pod that has had its session does not start again on it.
+//	                                     The list has to be the whole truth: the root is read-only and nothing else can be written to, by
+//	                                     /proc/self/mountinfo, or the pod does not start (internal/session/mounts.go)
 //	POD_UID                              the identity the messages are bound to: the UID of the Kubernetes pod (downward API).
 //	                                     Empty: a random one, made at the start
 //	IDP_BROWSER_SESSION_MEMORY_MB        the most the browser may grow over what it had when it was claimed (default 1536); above it
@@ -101,6 +103,13 @@ func main() {
 	}
 	if len(cfg.TestOrigins) > 0 {
 		log.Warn("TEST ORIGINS are set: the address rules do not apply to them. Never in production.", "origins", len(cfg.TestOrigins))
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err == nil {
+		err = session.CheckMounts(string(mounts), cfg.WritableDirs)
+	}
+	if err != nil {
+		die(1, "the pod is not clean and will not take a session: %v. IDP_BROWSER_SESSION_WRITABLE_DIRS has to name every directory that can be written to", err)
 	}
 	pod, err := session.Start(cfg)
 	if err != nil {

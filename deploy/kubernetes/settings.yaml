@@ -1,6 +1,7 @@
 # The settings the manifests take from one place (kustomization.yaml copies them into the objects):
-#   runtimeClass  the RuntimeClass of the renderer pods: gVisor (runsc) or Kata. Chromium's own sandbox is switched off in this
-#                 pod (IDP_BROWSER_NO_SANDBOX) on the statement that this class isolates it (ADR-0001 D9), so it must be one that does.
+#   runtimeClass  the RuntimeClass of the pods that run Chromium, the renderer and the session pods: gVisor (runsc) or Kata. Chromium's own
+#                 sandbox is switched off there (IDP_BROWSER_NO_SANDBOX) on the statement that this class isolates it (ADR-0001 D9), so it
+#                 must be one that does. One with an overhead (kubectl get runtimeclass) needs larger quotas in namespace.yaml: docs/RUNBOOK.md 2.1.
 #   isolatedBy    which of the two it is: gvisor or kata (the service refuses to start with --no-sandbox without it)
 apiVersion: v1
 kind: ConfigMap

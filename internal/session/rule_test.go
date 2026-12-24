@@ -96,7 +96,6 @@ func TestTypedAddressesAreNormalisedOrRefusedWithTheFormToAskFor(t *testing.T) {
 		"http://example.com:80":            "http://example.com/",
 		"https://example.com?q=1":          "https://example.com/?q=1",
 		"https://example.com/a?b=c&d#frag": "https://example.com/a?b=c&d#frag",
-		"https://example.com./":            "https://example.com/",
 		"https://xn--bcher-kva.example/":   "https://xn--bcher-kva.example/",
 		"https://example.com/%E2%80%8B":    "https://example.com/%E2%80%8B", // the member sees it
 	} {
@@ -121,6 +120,8 @@ func TestTypedAddressesAreNormalisedOrRefusedWithTheFormToAskFor(t *testing.T) {
 		{"https://exa\nmple.com/", wire.BadAddress, "https://example.com/"},
 		{"https://example.com\\@evil.net/", wire.BadAddress, "https://example.com/@evil.net/"},
 		{"https:\\\\example.com\\a", wire.BadAddress, "https://example.com/a"},
+		{"https://example.com./", wire.BadAddress, "https://example.com/"},
+		{"https://%D0%B0pple.com/", wire.BadAddress, "https://xn--pple-43d.com/"},
 		{"https://user@example.com/", wire.BadAddress, "https://example.com/"},
 		{"https://example.com@evil.net/", wire.BadAddress, "https://evil.net/"},
 		{"https://example.com%2F@evil.net/x", wire.BadAddress, "https://evil.net/x"},

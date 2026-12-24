@@ -909,10 +909,10 @@ func TestATenantHasOnePodLessThanThereAre(t *testing.T) {
 
 func TestAnHostTheTenantDeniesIsRefusedBeforeAnything(t *testing.T) {
 	r := newRig(t, options{})
-	for _, u := range []string{"https://denied.test/x", "https://a.b.DENIED.test/", "http://denied.test.:80/"} {
+	for _, u := range []string{"https://denied.test/x", "https://a.b.DENIED.test/", "http://denied.test:80/"} {
 		r.refused("browser_open", map[string]any{"url": u}, cDenied)
 	}
-	for u, want := range map[string]code{"http://10.0.0.1/": cNotAllowed, "http://169.254.169.254/latest": cNotAllowed, "https://alpha.test:8443/": cNotAllowed, "https://user@alpha.test/": cBadAddress, "file:///etc/passwd": cBadAddress, "alpha.test": cBadAddress, "javascript:alert(1)": cBadAddress} {
+	for u, want := range map[string]code{"http://10.0.0.1/": cNotAllowed, "http://169.254.169.254/latest": cNotAllowed, "https://alpha.test:8443/": cNotAllowed, "https://user@alpha.test/": cBadAddress, "http://denied.test./": cBadAddress, "https://%64enied.test/": cBadAddress, "file:///etc/passwd": cBadAddress, "alpha.test": cBadAddress, "javascript:alert(1)": cBadAddress} {
 		r.refused("browser_open", map[string]any{"url": u}, want)
 	}
 	r.expect("nothing was asked for")
@@ -1357,6 +1357,31 @@ func TestTheAuditHasOneLineForACallAndNamesOnlyTheHost(t *testing.T) {
 	}
 	if r.m.tag("a", "bc") == r.m.tag("ab", "c") || r.m.tag("member", "a", "bc") == r.m.tag("member", "ab", "c") {
 		t.Error("two callers have one hash")
+	}
+}
+
+// An alert that looks at an increase does not see a first time with which the line itself begins.
+func TestTheCountersAnAlertLooksAtAreThereFromTheStart(t *testing.T) {
+	always := []string{"already_claimed_total", "budget_refused_total", "windows_opened_total", "panics_total",
+		`pods_refused_total{reason="stranger"}`, `pods_refused_total{reason="twice"}`, `claims_total{outcome="ok"}`, `claims_total{outcome="failed"}`, `claims_total{outcome="already_claimed"}`,
+		`refused_total{reason="capacity"}`, `refused_total{reason="unavailable"}`, `refused_total{reason="pod_failed"}`, `ended_total{why="pod_gone"}`, `ended_total{why="stranger"}`}
+	onKubernetes := []string{`pods_deleted_total{reason="before_start"}`, `pods_deleted_total{reason="used"}`, `pods_deleted_total{reason="stranger"}`, `pods_deleted_total{reason="not_ready"}`,
+		`cluster_api_failures_total{call="list"}`, `cluster_api_failures_total{call="get"}`, `cluster_api_failures_total{call="delete"}`}
+	for cluster, want := range map[bool][]string{false: always, true: append(slices.Clone(always), onKubernetes...)} {
+		m, n := newRig(t, options{cluster: cluster}).metrics(), 0
+		for line := range strings.Lines(m) {
+			if strings.Contains(line, "_total") {
+				n++
+			}
+		}
+		for _, w := range want {
+			if !strings.Contains(m, "\nidp_browser_sessions_"+w+" 0\n") {
+				t.Errorf("on Kubernetes %v: no %s", cluster, w)
+			}
+		}
+		if n != len(want) {
+			t.Errorf("on Kubernetes %v: %d counters, want %d:\n%s", cluster, n, len(want), m)
+		}
 	}
 }
 

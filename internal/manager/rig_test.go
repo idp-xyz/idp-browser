@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"idp-browser/internal/kube/kubetest"
 	"idp-browser/internal/mcp"
 	"idp-browser/internal/mcp/mcptest"
 	"idp-browser/internal/proxy"
@@ -38,6 +40,7 @@ type rig struct {
 	log      *safeBuffer
 	verify   *wire.Verifier
 	pods     []*fakePod
+	key      ed25519.PublicKey // of the manager, which the pods have
 	sessions *proxy.Sessions
 
 	mu     sync.Mutex
@@ -49,6 +52,7 @@ type rig struct {
 	at     time.Time
 	waits  []time.Duration
 	taken  []string // the pods that were retired
+	api    *kubetest.API
 }
 
 // The tests make thousands of calls, each on a connection of its own as in earnest. Over the network of the machine that would use
@@ -142,6 +146,7 @@ type options struct {
 	tenants string
 	pods    int
 	limits  Limits
+	cluster bool // the pods are on Kubernetes (cluster_test.go)
 }
 
 func newRig(t *testing.T, o options) *rig {
@@ -198,12 +203,19 @@ func newRig(t *testing.T, o options) *rig {
 	for i := range o.pods {
 		r.pods = append(r.pods, newPod(r, fmt.Sprint("pod", i+1), pub))
 	}
-	r.m, err = New(Config{Log: slog.New(slog.NewJSONHandler(r.log, nil)), Tenants: tenants, Pods: listed{r}, Signer: &wire.Signer{Key: priv},
+	var pods Pods = listed{r}
+	if r.key = pub; o.cluster {
+		pods = r.onKubernetes()
+	}
+	r.m, err = New(Config{Log: slog.New(slog.NewJSONHandler(r.log, nil)), Tenants: tenants, Pods: pods, Signer: &wire.Signer{Key: priv},
 		ProxyAdmin: "http://" + px, ProxyAdminKey: key, Proxy: "proxy.test:3128", TagKey: []byte(random(32)), Limits: o.limits, TestOrigins: map[string]bool{"alpha.test:8080": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.m.now = r.now
+	r.m.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.96.0.9")}, nil
+	}
 	r.m.sleep = func(_ context.Context, d time.Duration) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()

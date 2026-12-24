@@ -3,6 +3,8 @@
 package browsertest
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"idp-browser/internal/addr"
+	"idp-browser/internal/confirm"
 	"idp-browser/internal/session"
 	wire "idp-browser/internal/sessionwire"
 )
@@ -448,5 +452,88 @@ func TestSessionADownloadIsRefusedAndAFailedLoadIsAnError(t *testing.T) {
 	r.refused(wire.PathSnapshot, wire.Empty{}, wire.NoPage)
 	if q := r.back(); !strings.Contains(words(q), "HOME") {
 		t.Errorf("%q", words(q))
+	}
+}
+
+// What a member is asked to confirm for a path with dot segments (internal/confirm) is what this Chromium makes of it.
+// What confirm.Typed takes is what this Chromium opens, and what it offers instead is that too. Every printable character of ASCII stands
+// in a path, in a query and in a fragment, and hosts as somebody may write them.
+func TestSessionAddressesAreWrittenAsTheBrowserWritesThem(t *testing.T) {
+	r := newSession(t, sopts{})
+	var written []string
+	for c := '!'; c <= '~'; c++ {
+		if c != '\\' { // a slash to a browser, in a path; never taken
+			written = append(written, "https://example.com/a"+string(c)+"b", "https://example.com/a?b"+string(c)+"c", "https://example.com/a#b"+string(c)+"c")
+		}
+	}
+	same := []string{"https://EXAMPLE.com:443", "http://example.com:80/a", "https://XN--bcher-kva.example/", "https://example.com"} // the case, a default port, the first slash
+	hosts := []string{"https://%D0%B0pple.com/", "https://%EF%BC%A1pple.com/", "https://ex%C2%ADample.com/", "https://%61pple.com/a%2Fb", "https://example%2Ecom", "https://example.com/%7e?%7e#%7e"}
+	none := []string{"https://example.com%2F.evil.test/", "https://example.com%40evil.test/", "https://example.com%3A443/", "https://example.com%23.evil.test/", "https://example.com%5C.evil.test/", "https://exa%mple.com/", "https://example.com%25.evil.test/"}
+	written = slices.Concat(written, same, hosts, none)
+	in, _ := json.Marshal(written) // <, > and & as \u003c and so on: nothing ends the script
+	r.html("alpha.test/", `<div id=o></div><script>const all = `+string(in)+`; for (let i = 0; i < all.length; i += 20) { const d = document.createElement('p'); d.textContent = 'IS ' + all.slice(i, i + 20).map(a => { let u = 'none'; try { u = new URL(a).href } catch {} return btoa(u) }).join(' '); o.append(d) }</script>`)
+	p := r.goTo(r.u("alpha.test/"))
+	var browser []string
+	for _, it := range p.Items {
+		if s, ok := strings.CutPrefix(it.Text, "IS "); ok {
+			for _, one := range strings.Fields(s) {
+				b, err := base64.StdEncoding.DecodeString(one)
+				if err != nil {
+					t.Fatalf("%q: %v", one, err)
+				}
+				browser = append(browser, string(b))
+			}
+		}
+	}
+	if len(browser) != len(written) {
+		t.Fatalf("%d of %d: %+v", len(browser), len(written), p)
+	}
+	taken := 0
+	for i, in := range written {
+		got, no := confirm.Typed(in, addr.Options{})
+		form := got.URL()
+		if no != nil {
+			form = no.Form
+		} else {
+			taken++
+		}
+		if in == "https://example.com/a%b" && no != nil && form == "" {
+			continue // a % that encodes nothing, in a path: this browser opens it as it is, net/url does not read it, so nobody can ask for it
+		}
+		if form == "" {
+			form = "none"
+		}
+		if form != browser[i] || no == nil && in != form && !slices.Contains(same, in) {
+			t.Errorf("%s: this browser opens %s, and the member is asked for %s (taken as written: %v)", in, browser[i], form, no == nil)
+		}
+	}
+	t.Logf("%d addresses, %d taken as they are written", len(written), taken)
+}
+
+func TestSessionDotSegmentsAreWorkedOffAsTheBrowserDoes(t *testing.T) {
+	r := newSession(t, sopts{})
+	paths := []string{"/a/../b", "/c/%2e%2e/d", "/c/%2E./d", "/c/.%2e/d", "/a/./b", "/a/%2e/b", "/a/..", "/a/b/..", "/a/.", "/.", "/../../x", "/a//../b", "/a/../../b/./c/",
+		"/docs/../admin?x=/../y", "/docs/../admin#/../y", "/a%2Fb/../c", "/a/...", "/a/..b/", "/x%2F..%2Fadmin", "/%252e%252e/a", "/a/%2e%2e%2e", "/a/.%2F../b"}
+	in, _ := json.Marshal(paths)
+	r.html("alpha.test/", `<div id=o></div><script>for (const p of `+string(in)+`) { const u = new URL(p, 'https://example.com'), d = document.createElement('p'); d.textContent = 'IS ' + u.pathname + u.search + u.hash; o.append(d) }</script>`)
+	p := r.goTo(r.u("alpha.test/"))
+	var browser []string
+	for _, it := range p.Items {
+		if s, ok := strings.CutPrefix(it.Text, "IS "); ok {
+			browser = append(browser, s)
+		}
+	}
+	if len(browser) != len(paths) {
+		t.Fatalf("%d of %d: %+v", len(browser), len(paths), p)
+	}
+	for i, path := range paths {
+		got, no := confirm.Typed("https://example.com"+path, addr.Options{})
+		form := got.URL()
+		if no != nil {
+			form = no.Form
+		}
+		if form != "https://example.com"+browser[i] {
+			t.Errorf("%s: this browser opens %s, and the member is asked for %s", path, browser[i], form)
+		}
 	}
 }

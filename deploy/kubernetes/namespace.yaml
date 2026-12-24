@@ -1,5 +1,6 @@
-# idp-browser has a namespace of its own: its two kinds of pod have opposite network rules (the renderer reaches only the proxy,
-# the proxy reaches the internet and not the cluster), and the namespace is where the quota that bounds Chromium's memory lives.
+# idp-browser has two namespaces. This one is for what the component runs: its kinds of pod have opposite network rules (the renderer
+# reaches only the proxy, the proxy reaches the internet and not the cluster, the session manager reaches the cluster API and its
+# pods), and the namespace is where the quota that bounds Chromium's memory lives.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -7,6 +8,7 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
+    idp-mcp/mcp-upstream: "true"      # the idp-mcp gateway (and registry) may reach upstreams in namespaces carrying this label: the session manager
 ---
 # Chromium is the biggest memory user of the platform: the quota is the operator's bound on how much of the cluster renders can take.
 apiVersion: v1
@@ -21,3 +23,28 @@ spec:
     requests.memory: 32Gi
     limits.cpu: "32"
     limits.memory: 64Gi
+---
+# The session pods (layer 2) have the other: the session manager may delete pods, and what it may delete is what is in here, and nothing else is.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: idp-browser-sessions
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Twice the replicas of session-pods.yaml, each with that file's requests and limits: a pod is deleted after its session and the next one comes
+# while it is still on its way out, and a new version of the Deployment comes beside the old one. Whoever changes the number of replicas
+# changes this too (tests/deploy compares the two).
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser-sessions
+spec:
+  hard:
+    pods: "4"
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi

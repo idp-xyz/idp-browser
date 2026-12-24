@@ -1,12 +1,21 @@
-# idp-browser on Kubernetes. NOT YET APPLIED TO A REAL CLUSTER: tests/deploy keeps these manifests consistent with each other and
-# with the code, and the platform's kind run (L1-4) applies them under Calico.
+# idp-browser on Kubernetes. tests/deploy keeps these manifests consistent with each other and with the code, and the platform's kind run
+# applies those of layer 1 under Calico (L1-4). Those of layer 2 (sessions.yaml, session-pods.yaml and their policies) are NOT YET APPLIED TO
+# ANY CLUSTER.
 #
-# What the operator creates before applying (none of it is in this repository; docs/RUNBOOK.md 2):
-#   ConfigMap idp-browser-caller-keys       key caller.pub: idp-web's public key (PEM, P-256)
-#   Secret    idp-browser-proxy-admin-key   key admin.key: at least 32 bytes
-# and the RuntimeClass named in settings.yaml (gVisor or Kata), which the cluster must have.
+# What the operator creates before applying (none of it is in this repository; docs/RUNBOOK.md 2 and 2.1). In the namespace idp-browser:
+#   ConfigMap idp-browser-caller-keys               key caller.pub: idp-web's public key (PEM, P-256)
+#   Secret    idp-browser-proxy-admin-key           key admin.key: at least 32 bytes, for the renderer and the proxy
+#   Secret    idp-browser-proxy-session-admin-key   key session-admin.key: at least 32 bytes and another one, for the session manager and the proxy
+#   ConfigMap idp-browser-gateway-caller-keys       key caller.pub: the idp-mcp gateway's public key (PEM, P-256)
+#   Secret    idp-browser-sessions-signing-key      key manager.key: the session manager's PRIVATE key (PEM, PKCS#8, Ed25519)
+#   Secret    idp-browser-sessions-tag-key          key tag.key: at least 32 bytes
+# in the namespace idp-browser-sessions:
+#   ConfigMap idp-browser-session-manager-key       key manager.pub: the public half of manager.key
+# the address of the cluster API in networkpolicy.yaml (sessions-egress), and the RuntimeClass named in settings.yaml (gVisor or Kata), which
+# the cluster must have.
 #
-# No commonLabels: it would rewrite the NetworkPolicy peers that select other namespaces' pods (idp-web, kube-dns).
+# No `namespace:` field: the objects are in TWO namespaces, and every manifest names its own. No commonLabels: it would rewrite the
+# NetworkPolicy peers that select other namespaces' pods (idp-web, the gateway, kube-dns).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -14,23 +23,35 @@ resources:
   - settings.yaml
   - renderer.yaml
   - proxy.yaml
+  - sessions.yaml
+  - session-pods.yaml
   - networkpolicy.yaml
+# the tenants file of the session manager, named by its content: a change replaces the pod, which reads the file once at start
+configMapGenerator:
+  - name: idp-browser-sessions-tenants
+    namespace: idp-browser
+    files: [tenants.yaml=sessions-tenants.yaml]
 labels:
   - pairs:
       app.kubernetes.io/name: idp-browser
       app.kubernetes.io/part-of: idp-telos
     includeTemplates: true
-# the two settings of settings.yaml, into the pod spec and the container's environment
+# the two settings of settings.yaml, into the pod spec and the container's environment of both that run Chromium
 replacements:
   - source: {kind: ConfigMap, name: idp-browser-settings, fieldPath: data.runtimeClass}
     targets:
       - select: {kind: Deployment, name: idp-browser}
+        fieldPaths: [spec.template.spec.runtimeClassName]
+      - select: {kind: Deployment, name: idp-browser-session}
         fieldPaths: [spec.template.spec.runtimeClassName]
   - source: {kind: ConfigMap, name: idp-browser-settings, fieldPath: data.isolatedBy}
     targets:
       - select: {kind: Deployment, name: idp-browser}
         fieldPaths:
           - spec.template.spec.containers.[name=renderer].env.[name=IDP_BROWSER_ISOLATED_BY].value
+      - select: {kind: Deployment, name: idp-browser-session}
+        fieldPaths:
+          - spec.template.spec.containers.[name=session].env.[name=IDP_BROWSER_ISOLATED_BY].value
 images:
   - name: idp-browser
     newName: registry.example.com/idp/idp-browser      # set to the image built by deploy/build.sh, pinned by digest

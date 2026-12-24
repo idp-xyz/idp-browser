@@ -13,18 +13,25 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"idp-browser/internal/kube/kubetest"
 )
 
 // The test binary is the manager when it is asked to be: what is tested is the start of the real main.
 func TestMain(m *testing.M) {
 	if os.Getenv("SESSIONS_TEST_BE_MAIN") == "1" {
+		if dir := os.Getenv("SESSIONS_TEST_ACCOUNT"); dir != "" {
+			serviceAccount = dir
+		}
 		main()
 		return
 	}
@@ -84,7 +91,7 @@ func command(set map[string]string, more ...string) *exec.Cmd {
 
 func TestTheManagerStartsAndStops(t *testing.T) {
 	set, _ := settings(t)
-	set["CALL_S"] = "48" // the least there is
+	set["CALL_S"] = "50" // the least there is
 	cmd := command(set)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -146,10 +153,13 @@ func TestTheManagerDoesNotStartOnWrongSettings(t *testing.T) {
 		}
 		return file("padded-"+setting, string(b)+strings.Repeat("\n# more", 20_000))
 	}
+	says := map[string]string{"pods in a list and on Kubernetes": "not both"} // outside a cluster the second alone is refused too
 	for _, c := range []struct{ name, setting, value string }{
 		{"no gateway key", "CALLER_KEYS_FILE", ""}, {"no audience", "CALLER_AUDIENCE", ""}, {"a gateway key that is none", "CALLER_KEYS_FILE", short},
 		{"no signing key", "SIGNING_KEY_FILE", ""}, {"the wrong kind of signing key", "SIGNING_KEY_FILE", good["CALLER_KEYS_FILE"]},
 		{"no pods", "PODS", ""}, {"a pod without a port", "PODS", "browser-session"},
+		{"pods in a list and on Kubernetes", "KUBE_NAMESPACE", "idp-browser-sessions"}, {"a selector and no Kubernetes", "KUBE_SELECTOR", "a=b"},
+		{"a port and no Kubernetes", "KUBE_PORT", "8591"}, {"a time and no Kubernetes", "KUBE_NOT_READY_S", "60"},
 		{"no proxy", "PROXY", ""}, {"no admin", "PROXY_ADMIN", ""}, {"an admin without a scheme", "PROXY_ADMIN", "proxy:3129"},
 		{"no admin key", "PROXY_ADMIN_KEY_FILE", ""}, {"a short admin key", "PROXY_ADMIN_KEY_FILE", short},
 		{"no tag key", "TAG_KEY_FILE", ""}, {"a short tag key", "TAG_KEY_FILE", short},
@@ -158,7 +168,7 @@ func TestTheManagerDoesNotStartOnWrongSettings(t *testing.T) {
 		{"an address for everybody", "LISTEN", "0.0.0.0:0"}, {"metrics for everybody", "METRICS", "0.0.0.0:0"}, {"metrics on every address", "METRICS", ":0"},
 		{"an admin key that is a whole file", "PROXY_ADMIN_KEY_FILE", long}, {"a tag key that is a whole file", "TAG_KEY_FILE", long},
 		{"a signing key in a very long file", "SIGNING_KEY_FILE", padded("SIGNING_KEY_FILE")}, {"a gateway key in a very long file", "CALLER_KEYS_FILE", padded("CALLER_KEYS_FILE")},
-		{"calls too short to open anything", "CALL_S", "45"}, {"by a second", "CALL_S", "47"},
+		{"calls too short to open anything", "CALL_S", "45"}, {"by a second", "CALL_S", "49"},
 	} {
 		set := map[string]string{}
 		for k, v := range good {
@@ -182,8 +192,107 @@ func TestTheManagerDoesNotStartOnWrongSettings(t *testing.T) {
 		err = cmd.Wait()
 		kill.Stop()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 2 || stderr.Len() == 0 {
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || stderr.Len() == 0 || !strings.Contains(stderr.String(), says[c.name]) {
 			t.Errorf("%s: %v, stderr %q: want exit status 2 and a reason", c.name, err, stderr.String())
+		}
+	}
+}
+
+// On Kubernetes: the pods that are there at the start are deleted through the API, with the service account, and only then is the
+// process ready.
+func TestTheManagerFindsItsPodsOnKubernetes(t *testing.T) {
+	set, _ := settings(t)
+	api := kubetest.New(t, kubetest.Pod{Name: "of-before", UID: "uid-0001", IP: "10.1.0.1"}, kubetest.Pod{Name: "crashing", UID: "uid-0002", NotReady: true})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer proxy.Close()
+	set["PODS"], set["PROXY_ADMIN"] = "", proxy.URL
+	set["KUBE_NAMESPACE"], set["KUBE_SELECTOR"] = kubetest.Namespace, kubetest.Selector
+	api.Do(func() {
+		api.Instead = func(w http.ResponseWriter, call string) bool {
+			if strings.HasPrefix(call, "delete crashing") {
+				kubetest.Refuse(w, 503, "ServiceUnavailable")
+				return true
+			}
+			return false
+		}
+	})
+	cluster := []string{"KUBERNETES_SERVICE_HOST=" + api.Host(), "KUBERNETES_SERVICE_PORT=" + api.Port(), "SESSIONS_TEST_ACCOUNT=" + api.Dir}
+	cmd := command(set, cluster...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer time.AfterFunc(30*time.Second, func() { cmd.Process.Kill() }).Stop()
+	ready := func() (int, string) {
+		resp, err := http.Get("http://" + set["METRICS"] + "/readyz")
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for i := 0; !ok(); i++ {
+			if i == 200 {
+				cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("%s: not in time\n%s", what, out.String())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	until("the first list", func() bool { return slices.Equal(api.Names(), []string{"crashing"}) })
+	var code int
+	var body string
+	until("an answer", func() bool { code, body = ready(); return code != 0 }) // the pods are tidied beside the start of the ports
+	if code != 503 || !strings.HasPrefix(body, "not ready: the ") {
+		t.Errorf("while one of before is there: %d %s", code, body)
+	}
+	api.Do(func() { api.Instead = nil })
+	until("ready", func() bool { code, _ := ready(); return code == 200 })
+	if names := api.Names(); len(names) != 0 {
+		t.Errorf("left: %v", names)
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("%v %s", err, out.String())
+	}
+	api.Check()
+	if strings.Contains(out.String(), "token-1") {
+		t.Error("the token is in the log")
+	}
+
+	for name, c := range map[string]struct {
+		change  map[string]string
+		cluster []string
+	}{
+		"not in a cluster":            {nil, nil},
+		"without a service account":   {nil, append(slices.Clone(cluster[:2]), "SESSIONS_TEST_ACCOUNT="+t.TempDir())},
+		"without a selector":          {map[string]string{"KUBE_SELECTOR": ""}, cluster},
+		"a namespace that is none":    {map[string]string{"KUBE_NAMESPACE": "a/b"}, cluster},
+		"a time that is too short":    {map[string]string{"KUBE_NOT_READY_S": "5"}, cluster},
+		"a port that is none":         {map[string]string{"KUBE_PORT": "0"}, cluster},
+		"a selector of all but these": {map[string]string{"KUBE_SELECTOR": "a!=b"}, cluster},
+	} {
+		wrong := map[string]string{}
+		for k, v := range set {
+			wrong[k] = v
+		}
+		for k, v := range c.change {
+			wrong[k] = v
+		}
+		cmd := command(wrong, c.cluster...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		late := time.AfterFunc(5*time.Second, func() { cmd.Process.Kill() })
+		err := cmd.Run()
+		late.Stop()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || stderr.Len() == 0 {
+			t.Errorf("%s: %v, stderr %q: want exit status 2 and a reason", name, err, stderr.String())
 		}
 	}
 }

@@ -20,6 +20,7 @@ type Pod struct {
 	// pod too (Identify) and does not use one that says something else. An address is no identity: it is used again.
 	ID   string
 	Addr string // host:port of its messages
+	Name string // on Kubernetes: what the API calls it, for as long as it is there
 	// State is what the pod says it is in: wire.Fresh, wire.Claimed or wire.Ended; or one of the three below. The manager fills it in.
 	State string
 }
@@ -30,16 +31,19 @@ const (
 	Twice    = "twice"    // its identity is in the list twice
 )
 
+// podGone is why a session ends whose pod is not there any more, or is on its way out.
+const podGone = "pod_gone"
+
 // Pods is where the session pods come from and where they go. The manager decides which one it takes, and takes none twice,
-// whatever the pod says about itself: an implementation only lists and removes.
+// whatever the pod says about itself: an implementation only lists and removes, in the time that ctx gives it.
 type Pods interface {
 	// List is every pod there is now, with its ID and Addr. A pod that is on its way out is not in it: the number of the pods is also
 	// what the share of a tenant is made of.
 	List(ctx context.Context) ([]Pod, error)
 	// Retire takes a pod away that is not to be used again: the manager calls it once for every pod it has sent a claim to, whatever
 	// became of that, after the session is over and the pod was told to close. One that said that somebody else has claimed it is not
-	// told to close, and is taken away too. An implementation that makes pods also retires by itself the ones that stay Silent: a pod
-	// that was killed before any claim never becomes fresh again.
+	// told to close, and is taken away too. When it fails, the pod is not used again all the same. On Kubernetes, where a new pod is made
+	// for one that is deleted, the manager also looks for the ones that never become ready, and tries again what failed (cluster.go).
 	Retire(ctx context.Context, p Pod) error
 }
 

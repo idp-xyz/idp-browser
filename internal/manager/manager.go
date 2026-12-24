@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime"
 	"runtime/debug"
@@ -89,6 +90,8 @@ type session struct {
 	born, used time.Time
 	busy, over bool // over: it is being ended, and nothing is relayed any more
 	calls      int
+	pod        Pod    // of its lease, for those who do not own the session
+	lost       string // why it cannot go on with that pod (podGone, Stranger): it ends as soon as nobody uses it
 
 	policy Policy
 	lease  *lease // nil: it has no pod
@@ -112,28 +115,33 @@ type lease struct {
 	loaded                       bool // a window was open, or may have been
 }
 
+// drop forgets the pod of s. Manager.mu held.
+func (s *session) drop() { s.lease, s.pod, s.lost = nil, Pod{}, "" }
+
 // Manager holds the sessions. Its state is in memory: a restart ends every session and forgets the quotas (platform design 8.3).
 type Manager struct {
-	cfg   Config
-	log   *slog.Logger
-	proxy *egress
-	count counters
-	now   func() time.Time                                 // the clock, for tests
-	sleep func(ctx context.Context, d time.Duration) error // waits, for tests
-	wait  patience
+	cfg     Config
+	log     *slog.Logger
+	proxy   *egress
+	cluster *Cluster // cfg.Pods, when they are on Kubernetes
+	count   counters
+	now     func() time.Time                                                      // the clock, for tests
+	sleep   func(ctx context.Context, d time.Duration) error                      // waits, for tests
+	resolve func(ctx context.Context, network, host string) ([]netip.Addr, error) // names, for tests
+	wait    patience
 
 	mu       sync.Mutex
 	closing  bool
 	sessions map[string]*session
 	gone     map[string]departed
-	used     map[string]bool // the pods that were chosen, by identity, for good
+	used     map[string]fate // the pods that were chosen, by identity, for good
 	next     map[place]time.Time
 	today    day
 	beside   sync.WaitGroup // replaced sessions that are being ended; added to under mu, and not once closing is set
 }
 
-// MinCallTime is the least Config.CallTime: the pods are asked who they are, twice, and after that there has to be the time for a claim.
-var MinCallTime = 2*identityTime + usual.forClaim()
+// MinCallTime is the least Config.CallTime: all that opening an address can wait for.
+var MinCallTime = usual.forOpen()
 
 type departed struct {
 	owner owner
@@ -201,8 +209,9 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Manager{cfg: cfg, log: cfg.Log, proxy: &egress{base: "http://" + admin.Host, key: string(cfg.ProxyAdminKey), time: usual.proxy}, now: time.Now, sleep: sleep, wait: usual,
-		sessions: map[string]*session{}, gone: map[string]departed{}, used: map[string]bool{}, next: map[place]time.Time{}}, nil
+	cluster, _ := cfg.Pods.(*Cluster)
+	return &Manager{cfg: cfg, log: cfg.Log, cluster: cluster, resolve: net.DefaultResolver.LookupNetIP, proxy: &egress{base: "http://" + admin.Host, key: string(cfg.ProxyAdminKey), time: usual.proxy}, now: time.Now, sleep: sleep, wait: usual,
+		sessions: map[string]*session{}, gone: map[string]departed{}, used: map[string]fate{}, next: map[place]time.Time{}}, nil
 }
 
 // sleep waits for d, or until the caller has gone; that it has gone counts also when there is nothing to wait for.
@@ -295,9 +304,16 @@ func (m *Manager) addresses() addr.Options {
 // pods lists the pods, asks each what state it is in, and keeps the gauge. A pod is who the list says it is: one that calls itself
 // something else is not used, nor is an identity that is in the list twice, because one of the two is a lie.
 func (m *Manager) pods(ctx context.Context) []Pod {
-	list, err := m.cfg.Pods.List(ctx)
+	asked, done := context.WithTimeout(ctx, m.wait.list)
+	defer done()
+	list, err := m.cfg.Pods.List(asked)
+	if errors.Is(err, errBefore) {
+		m.log.Info("no session pod is given out yet", "why", err)
+	} else if err != nil {
+		m.apiFailed("the session pods cannot be listed", err)
+	}
 	if err != nil {
-		m.log.Error("the session pods cannot be listed", "err", err)
+		m.count.pods(nil)
 		return nil
 	}
 	list = slices.Clone(list)
@@ -305,7 +321,7 @@ func (m *Manager) pods(ctx context.Context) []Pod {
 	for _, p := range list {
 		times[p.ID]++
 	}
-	ctx, cancel := context.WithTimeout(ctx, identityTime)
+	ctx, cancel := context.WithTimeout(ctx, m.wait.identity)
 	defer cancel()
 	together(len(list), func(i int) {
 		p := &list[i]
@@ -326,21 +342,59 @@ func (m *Manager) pods(ctx context.Context) []Pod {
 			m.count.add("pods_refused_total", "reason", p.State)
 			m.log.Error("a session pod is not used", "pod", p.ID, "addr", p.Addr, "reason", p.State)
 		}
+		if p.State == Stranger && m.cluster != nil {
+			m.distrust(p.ID)
+		}
 	}
 	m.count.pods(list)
 	return list
 }
 
-// pick chooses a pod that says it is fresh and that was never chosen before, and marks it as used: its word that it is fresh
-// again counts for nothing. mu held.
-func (m *Manager) pick(pods []Pod) (*lease, bool) {
-	for _, p := range pods {
-		if p.State == wire.Fresh && p.ID != "" && !m.used[p.ID] {
-			m.used[p.ID] = true
-			return &lease{pod: p, session: random(16), registration: random(16), token: random(32)}, true
+// distrust is about a pod that says it is another than the API says: the pod is what is wrong, and it is deleted (tidy). A session that
+// has it ends before that, in order: its registration at the proxy would outlive it.
+func (m *Manager) distrust(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s.pod.ID == id {
+			s.lost = Stranger
+			return
 		}
 	}
-	return nil, false
+	m.used[id] = stranger
+}
+
+// pick gives s a pod that says it is fresh and that was never chosen before, and marks it as used: its word that it is fresh again
+// counts for nothing. mu held.
+func (m *Manager) pick(s *session, pods []Pod) bool {
+	for _, p := range pods {
+		if p.State == wire.Fresh && p.ID != "" && m.used[p.ID] == "" && !m.closing && m.vacate(p.Addr) {
+			m.used[p.ID] = inUse
+			s.lease, s.pod = &lease{pod: p, session: random(16), registration: random(16), token: random(32)}, p
+			return true
+		}
+	}
+	return false
+}
+
+// vacate makes sure that an address belongs to one session, before another one gets the pod that is there now: the pod that a session had
+// there before is gone, whether a list has said so yet or not. That session ends, and nothing is sent there for it from here on. While a
+// call of it is under way something may be, and the address is not free. mu held.
+func (m *Manager) vacate(addr string) bool {
+	var there []*session
+	for _, s := range m.sessions {
+		if s.pod.Addr == addr {
+			if s.busy {
+				return false
+			}
+			there = append(there, s)
+		}
+	}
+	for _, s := range there {
+		s.lost = podGone
+		m.endBeside(s, podGone)
+	}
+	return true
 }
 
 // room says what stands in the way of a session of who, as far as that is known without asking a pod. victim is a session of the
@@ -377,38 +431,34 @@ func (m *Manager) room(who owner, p Policy) (victim *session, others int, err er
 	return victim, others, nil
 }
 
-// admit makes room for a session of who, or says why there is none. The caller ends the victim (replace). The session is counted, and
-// busy until leave.
-func (m *Manager) admit(who owner, p Policy, pods []Pod) (s, victim *session, err error) {
+// admit makes room for a session of who, or says why there is none. The session is counted, and busy until leave.
+func (m *Manager) admit(who owner, p Policy, pods []Pod) (*session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	victim, others, err := m.room(who, p)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	most := p.Concurrent
 	if most < 0 {
 		most = max(1, len(pods)-1) // one tenant does not take them all
 	}
 	if others >= most {
-		return nil, nil, &failure{code: cCapacity, why: "the tenant has as many sessions as it may"}
+		return nil, &failure{code: cCapacity, why: "the tenant has as many sessions as it may"}
 	}
-	l, ok := m.pick(pods)
-	if !ok {
-		return nil, nil, &failure{code: cCapacity, why: "no fresh pod"}
+	now, id := m.now(), random(16)
+	s := &session{id: id, tag: m.tag("session", id), owner: who, policy: p, born: now, used: now, busy: true, calls: 1}
+	if !m.pick(s, pods) {
+		return nil, &failure{code: cCapacity, why: "no fresh pod"}
 	}
-	if victim != nil {
-		victim.busy = true
-		m.beside.Add(1)
+	if victim != nil && !victim.busy { // or it ends already, because its pod is gone (vacate)
+		m.endBeside(victim, "replaced")
 	}
-	now := m.now()
 	d := m.usage(now)
 	d.member[who]++
 	d.of(who.tenant).sessions++
-	id := random(16)
-	s = &session{id: id, tag: m.tag("session", id), owner: who, policy: p, born: now, used: now, busy: true, calls: 1, lease: l}
 	m.sessions[id] = s
-	return s, victim, nil
+	return s, nil
 }
 
 // usage is the count of the day of now. mu held.
@@ -443,7 +493,13 @@ func (m *Manager) uncount(s *session) {
 func (m *Manager) claim(c call, s *session, pods []Pod) error {
 	for try := 1; ; try++ {
 		l := s.lease
+		var proxy string
 		err := m.begins(c, m.wait.forClaim(), cCapacity)
+		if err == nil {
+			if proxy, err = m.proxyAddress(c.ctx); err != nil {
+				err = &failure{code: cProxy, over: true, why: "where the proxy is: " + err.Error()}
+			}
+		}
 		if err == nil {
 			if err = m.proxy.register(c.ctx, l, m.cfg.Limits.Life, s.tag, m.tag("tenant", s.owner.tenant), s.policy.DenyHosts); err != nil {
 				_, _ = m.proxy.finish(c.ctx, l) // it may be there all the same
@@ -451,8 +507,8 @@ func (m *Manager) claim(c call, s *session, pods []Pod) error {
 			}
 		}
 		if err != nil {
-			s.lease = nil
 			m.mu.Lock()
+			s.drop()
 			delete(m.used, l.pod.ID) // it knows of nothing
 			m.mu.Unlock()
 			return err
@@ -460,7 +516,7 @@ func (m *Manager) claim(c call, s *session, pods []Pod) error {
 		l.registered, l.told = true, true
 		idle := min(m.cfg.Limits.Idle+2*time.Minute, time.Hour) // this process ends an idle session; the pod does when there is no such process any more
 		var st wire.Status
-		err = m.tell(c.ctx, l, wire.PathClaim, wire.Claim{Proxy: m.cfg.Proxy, Registration: l.registration, Token: l.token,
+		err = m.tell(c.ctx, l, wire.PathClaim, wire.Claim{Proxy: proxy, Registration: l.registration, Token: l.token,
 			LifeMs: m.cfg.Limits.Life.Milliseconds(), IdleMs: idle.Milliseconds(), ActionMs: actionTime.Milliseconds()}, &st, m.wait.claim)
 		if err == nil && st.Pod == l.pod.ID && st.State == wire.Claimed {
 			m.count.add("claims_total", "outcome", "ok")
@@ -473,13 +529,10 @@ func (m *Manager) claim(c call, s *session, pods []Pod) error {
 		}
 		m.count.add("claims_total", "outcome", outcome)
 		m.log.Error("a session pod was not claimed", "pod", l.pod.ID, "addr", l.pod.Addr, "outcome", outcome, "err", err)
-		m.release(l)
+		m.release(s)
 		m.mu.Lock()
-		var ok bool
-		s.lease, ok = nil, false
-		if try < maxClaims {
-			s.lease, ok = m.pick(pods)
-		}
+		s.drop()
+		ok := try < maxClaims && m.pick(s, pods)
 		m.mu.Unlock()
 		if !ok {
 			return &failure{code: cCapacity, over: true, why: "no pod took the claim"}
@@ -487,13 +540,17 @@ func (m *Manager) claim(c call, s *session, pods []Pod) error {
 	}
 }
 
-// release gives a lease back and returns the bytes that were used with it. The order: the proxy first, so that whatever the pod does
+// release gives the lease of s back and returns the bytes that were used with it. The order: the proxy first, so that whatever the pod does
 // from then on reaches nobody; then the pod is told to close; then it is taken away. Each step is made whatever became of the one
-// before it, a mistake of this program included.
-func (m *Manager) release(l *lease) (bytes int64) {
+// before it, a mistake of this program included. When the pod is gone there is nobody to tell and nothing to take away.
+func (m *Manager) release(s *session) (bytes int64) {
+	l := s.lease
 	if l == nil {
 		return 0
 	}
+	m.mu.Lock()
+	lost := s.lost
+	m.mu.Unlock()
 	ctx := context.Background()
 	if l.loaded {
 		bytes = sessionBytes // the most it can have been, unless the proxy says what it was
@@ -512,7 +569,7 @@ func (m *Manager) release(l *lease) (bytes int64) {
 			bytes = u.BytesIn + u.BytesOut
 		})
 	}
-	if l.told && !l.taken { // a pod that is somebody else's does not listen to this session
+	if l.told && !l.taken && lost != podGone { // a pod that is somebody else's does not listen to this session
 		m.guard("close", func() {
 			var st wire.Status
 			if err := m.tell(ctx, l, wire.PathClose, wire.Empty{}, &st, m.wait.close); err != nil {
@@ -520,13 +577,24 @@ func (m *Manager) release(l *lease) (bytes int64) {
 			}
 		})
 	}
-	if l.told {
+	became := usedUp
+	if lost == Stranger {
+		became = stranger
+	}
+	if l.told && lost != podGone {
 		m.guard("retire", func() {
-			if err := m.cfg.Pods.Retire(ctx, l.pod); err != nil {
-				m.log.Error("a session pod was not taken away", "pod", l.pod.ID, "err", err)
+			late, done := context.WithTimeout(ctx, m.wait.retire)
+			defer done()
+			if err := m.cfg.Pods.Retire(late, l.pod); err != nil {
+				m.apiFailed("a session pod was not taken away", err, "pod", l.pod.ID)
+			} else if m.cluster != nil {
+				m.deleted(l.pod, string(became))
 			}
 		})
 	}
+	m.mu.Lock()
+	m.used[l.pod.ID] = became // from here on tidy deletes it, if it is still there
+	m.mu.Unlock()
 	return bytes
 }
 
@@ -539,7 +607,7 @@ func (m *Manager) end(s *session, why string) {
 	}
 	s.over = true
 	m.mu.Unlock()
-	bytes := m.release(s.lease)
+	bytes := m.release(s)
 	m.mu.Lock()
 	now := m.now()
 	m.usage(now).of(s.owner.tenant).bytes += bytes
@@ -551,12 +619,15 @@ func (m *Manager) end(s *session, why string) {
 	m.log.Info("session ended", "session", s.tag, "tenant", s.owner.tenant, "why", why, "calls", calls, "seconds", int(lived.Seconds()), "bytes", bytes)
 }
 
-// replace ends the victim of an admission beside the call that needs its place. The new session does not use its pod, and a pod that
-// is slow to close is not to take the time from the claim: the member's confirmation would be spent, and both sessions gone.
-func (m *Manager) replace(victim *session) {
+// endBeside ends a session that nobody uses beside the call that needs its place or its address. The new session does not use its pod, and
+// a pod that is slow to close is not to take the time from the claim: the member's confirmation would be spent, and both sessions gone. mu
+// held, and closing not set.
+func (m *Manager) endBeside(s *session, why string) {
+	s.busy = true
+	m.beside.Add(1)
 	go func() {
 		defer m.beside.Done()
-		m.guard("end", func() { m.end(victim, "replaced") })
+		m.guard("end", func() { m.end(s, why) })
 	}()
 }
 
@@ -589,9 +660,11 @@ func (m *Manager) enter(who owner, id string, last bool) (s *session, over strin
 	return s, "", nil
 }
 
-// expired says which of the clocks of s has run out. mu held.
+// expired says why s has to end: its pod is lost, or one of its clocks has run out. mu held.
 func (m *Manager) expired(s *session, now time.Time) string {
 	switch {
+	case s.lost != "":
+		return s.lost
 	case now.Sub(s.born) >= m.cfg.Limits.Life:
 		return "life"
 	case now.Sub(s.used) >= m.cfg.Limits.Idle:
@@ -742,8 +815,11 @@ func (m *Manager) panicked(what string, r any) {
 	m.log.Error("a panic", "in", what, "panic", say, "stack", string(stack))
 }
 
-// Run ends the sessions whose time is over, until ctx is done.
+// Run ends the sessions whose time is over, and takes away the pods that no session may use, until ctx is done.
 func (m *Manager) Run(ctx context.Context) {
+	if m.cluster != nil {
+		go m.keep(ctx) // on its own: an API that does not answer does not keep a session alive
+	}
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for n := 0; ; n++ {
@@ -759,7 +835,7 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
-// reap ends every session that nobody uses and whose life or idle time is over.
+// reap ends every session that nobody uses and whose life or idle time is over, or whose pod is lost.
 func (m *Manager) reap() {
 	m.endAll(m.expired)
 }
@@ -800,6 +876,16 @@ func (m *Manager) endAll(why func(*session, time.Time) string) {
 	wg.Wait()
 }
 
-// Ready says whether sessions can be opened: the proxy's admin port answers. That there is no pod just now is no reason, and is said
-// to who asks for one.
-func (m *Manager) Ready(ctx context.Context) error { return m.proxy.healthy(ctx) }
+// Ready says why no session can be opened, in words that can be shown: the pods of before are still there, the cluster API does not answer,
+// or the proxy's admin port does not. That there is no pod just now is no reason, and is said to who asks for one.
+func (m *Manager) Ready(ctx context.Context) error {
+	if m.cluster != nil {
+		if err := m.cluster.ready(); err != nil {
+			return err
+		}
+	}
+	if m.proxy.healthy(ctx) != nil {
+		return errors.New("the egress proxy's admin port does not answer")
+	}
+	return nil
+}

@@ -1,0 +1,169 @@
+# The session manager of layer 2 (ADR-0001 D27 to D39): the MCP server through which an agent browses. It is the one pod of the component with a
+# credential for the cluster API, and with it can list, read and delete the pods of the namespace idp-browser-sessions, and do nothing else.
+#
+# ONE replica, strategy Recreate: the table of the sessions, the quotas and the list of the pods that were used are in its memory, and at its
+# start it deletes every session pod there is. A second one, or one that overlaps the first, would delete the pods the first one uses.
+#
+# What the operator creates before applying (docs/RUNBOOK.md 2.1; none of it is in this repository):
+#   ConfigMap idp-browser-gateway-caller-keys       key caller.pub: the idp-mcp gateway's public key (PEM, P-256)
+#   Secret    idp-browser-sessions-signing-key      key manager.key: a PRIVATE key (PEM, PKCS#8, Ed25519); the session pods get the public half
+#   Secret    idp-browser-sessions-tag-key          key tag.key: at least 32 bytes
+#   Secret    idp-browser-proxy-session-admin-key   key session-admin.key: at least 32 bytes, the same Secret the proxy mounts
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser
+automountServiceAccountToken: false     # the pod opts in: it is the one pod that needs the token
+---
+# The verbs of internal/kube, and nothing else: no create (the Deployment makes the pods), no watch, no deletecollection, no exec, no other resource.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser-sessions
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser-sessions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: idp-browser-sessions
+subjects:
+  - kind: ServiceAccount
+    name: idp-browser-sessions
+    namespace: idp-browser
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser
+  labels:
+    app.kubernetes.io/component: sessions
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: sessions
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: sessions
+    spec:
+      serviceAccountName: idp-browser-sessions
+      automountServiceAccountToken: true            # the credential for the cluster API (the Role above)
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60             # the calls under way have 20 s, then every session is ended in order: proxy, pod, deletion
+      dnsConfig:
+        options: [{name: ndots, value: "1"}]        # the names below are whole: without this the search domains are asked first, inside the 1.5 s a claim has for the look-up
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10602
+        runAsGroup: 10602
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sessions
+          image: idp-browser-proxy                  # the image without a browser: it has both programs
+          command: ["/idp-browser-sessions"]
+          ports:
+            - name: mcp
+              containerPort: 8595
+            - name: ops
+              containerPort: 9595
+          env:
+            - name: IDP_BROWSER_SESSIONS_LISTEN
+              value: "0.0.0.0:8595"
+            - name: IDP_BROWSER_SESSIONS_METRICS
+              value: "0.0.0.0:9595"
+            - name: IDP_BROWSER_PRIVATE_NETWORK     # the NetworkPolicy lets only the idp-mcp gateway and registry, and the monitoring, reach it
+              value: "true"
+            # The gateway's signature over the caller, made for THIS endpoint: the URL this Service is registered under at the gateway, character for character
+            - name: IDP_BROWSER_SESSIONS_CALLER_KEYS_FILE
+              value: /etc/idp/gateway/caller.pub
+            - name: IDP_BROWSER_SESSIONS_CALLER_AUDIENCE
+              value: "http://idp-browser-sessions.idp-browser.svc.cluster.local:8595/mcp"
+            - name: IDP_BROWSER_SESSIONS_SIGNING_KEY_FILE
+              value: /etc/idp/signing/manager.key
+            # the session pods: the namespace, the label and the port of session-pods.yaml
+            - name: IDP_BROWSER_SESSIONS_KUBE_NAMESPACE
+              value: idp-browser-sessions
+            - name: IDP_BROWSER_SESSIONS_KUBE_SELECTOR
+              value: app.kubernetes.io/component=session
+            - name: IDP_BROWSER_SESSIONS_KUBE_PORT
+              value: "8591"
+            - name: IDP_BROWSER_SESSIONS_PROXY       # looked up here for every claim: the session pods have no DNS and are told the address
+              value: "idp-browser-proxy.idp-browser.svc.cluster.local:3128"
+            - name: IDP_BROWSER_SESSIONS_PROXY_ADMIN
+              value: "http://idp-browser-proxy.idp-browser.svc.cluster.local:3129"
+            - name: IDP_BROWSER_SESSIONS_PROXY_ADMIN_KEY_FILE
+              value: /etc/idp/proxy-sessions/session-admin.key
+            - name: IDP_BROWSER_SESSIONS_TAG_KEY_FILE
+              value: /etc/idp/tag/tag.key
+            - name: IDP_BROWSER_SESSIONS_TENANTS_FILE
+              value: /etc/idp/tenants/tenants.yaml
+          readinessProbe:
+            httpGet: {path: /readyz, port: ops}     # 200 only when the pods of before are gone, the cluster API answers and the proxy's admin port does
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: ops}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - {name: gateway-caller-keys, mountPath: /etc/idp/gateway, readOnly: true}
+            - {name: signing-key, mountPath: /etc/idp/signing, readOnly: true}
+            - {name: session-admin-key, mountPath: /etc/idp/proxy-sessions, readOnly: true}
+            - {name: tag-key, mountPath: /etc/idp/tag, readOnly: true}
+            - {name: tenants, mountPath: /etc/idp/tenants, readOnly: true}
+      volumes:
+        - name: gateway-caller-keys
+          configMap:
+            name: idp-browser-gateway-caller-keys               # created by the operator: the gateway's public key is not a secret
+        - name: signing-key
+          secret:
+            secretName: idp-browser-sessions-signing-key        # created by the operator
+        - name: session-admin-key
+          secret:
+            secretName: idp-browser-proxy-session-admin-key     # created by the operator; the proxy has the same
+        - name: tag-key
+          secret:
+            secretName: idp-browser-sessions-tag-key            # created by the operator
+        - name: tenants
+          configMap:
+            name: idp-browser-sessions-tenants                  # generated by kustomization.yaml from sessions-tenants.yaml
+---
+# publishNotReadyAddresses: there is only this one pod, so nothing is gained by hiding it. When the cluster API or the proxy does not answer it is
+# not ready, the sessions there are go on, and a new one gets the answer that says so (capacity, unavailable) instead of no connection.
+apiVersion: v1
+kind: Service
+metadata:
+  name: idp-browser-sessions
+  namespace: idp-browser
+  labels:
+    app.kubernetes.io/component: sessions
+spec:
+  selector:
+    app.kubernetes.io/component: sessions
+  publishNotReadyAddresses: true
+  ports:
+    - name: mcp
+      port: 8595
+      targetPort: mcp

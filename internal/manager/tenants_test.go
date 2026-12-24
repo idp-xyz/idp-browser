@@ -95,7 +95,7 @@ func TestTheStaticListAsksEveryAddress(t *testing.T) {
 	if err != nil || time.Since(start) > 2*identityTime {
 		t.Fatalf("%v after %s", err, time.Since(start))
 	}
-	for _, want := range []Pod{{"boot-AAAAAAAA", fresh, wire.Fresh}, {"boot-BBBBBBBB", claimed, wire.Claimed}, {"", silent, Silent}, {"", "no..name:8591", Silent}} {
+	for _, want := range []Pod{{ID: "boot-AAAAAAAA", Addr: fresh, State: wire.Fresh}, {ID: "boot-BBBBBBBB", Addr: claimed, State: wire.Claimed}, {Addr: silent, State: Silent}, {Addr: "no..name:8591", State: Silent}} {
 		if !slices.Contains(got, want) {
 			t.Errorf("no %+v in %+v", want, got)
 		}

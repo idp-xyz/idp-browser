@@ -2,6 +2,7 @@
 # are registered in its MEMORY (internal/proxy/registry.go): a render's registration and its requests must reach the same pod,
 # so the Service keeps a renderer pod on the same proxy pod (sessionAffinity: ClientIP) and replicas is 1 as shipped. With more
 # than one, a proxy pod that dies takes the renders it held with it: idp-web gets render_failed and may ask again (ADR-0001 D5).
+# The browsing sessions of layer 2 are registered there too: with the proxy every session ends, and it has to stay one replica (D16).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,10 +47,13 @@ spec:
               value: "0.0.0.0:3129"
             - name: IDP_BROWSER_PROXY_METRICS
               value: "0.0.0.0:9591"
-            - name: IDP_BROWSER_PRIVATE_NETWORK       # the NetworkPolicy lets only the renderer pods reach the ports
+            - name: IDP_BROWSER_PRIVATE_NETWORK       # the NetworkPolicy lets only the renderer, the session pods and the session manager reach the ports
               value: "true"
             - name: IDP_BROWSER_PROXY_ADMIN_KEY_FILE
               value: /etc/idp/proxy/admin.key
+            # the session manager's key, and nobody else's: whoever has it registers browsing sessions and opens their windows (ADR-0001 D15)
+            - name: IDP_BROWSER_PROXY_SESSION_ADMIN_KEY_FILE
+              value: /etc/idp/proxy-sessions/session-admin.key
             - name: IDP_BROWSER_PORTS
               value: "80,443"
             - name: IDP_BROWSER_DIAL_FAMILY            # Happy Eyeballs, IPv4 first (ADR-0001 D6)
@@ -70,10 +74,14 @@ spec:
               drop: ["ALL"]
           volumeMounts:
             - {name: proxy-admin-key, mountPath: /etc/idp/proxy, readOnly: true}
+            - {name: session-admin-key, mountPath: /etc/idp/proxy-sessions, readOnly: true}
       volumes:
         - name: proxy-admin-key
           secret:
             secretName: idp-browser-proxy-admin-key
+        - name: session-admin-key
+          secret:
+            secretName: idp-browser-proxy-session-admin-key    # created by the operator; the session manager has the same
 ---
 apiVersion: v1
 kind: Service

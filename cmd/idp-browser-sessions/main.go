@@ -1,9 +1,9 @@
 // idp-browser-sessions: the session manager. It is the MCP server behind the platform's gateway through which an agent browses, and
-// it drives the session pods (cmd/idp-browser-session) and their windows at the egress proxy (layer 2; ADR-0001 D27 to D33). It runs
+// it drives the session pods (cmd/idp-browser-session) and their windows at the egress proxy (layer 2; ADR-0001 D27 to D39). It runs
 // no browser. There is exactly one of it: its table of sessions, its quotas and the list of the pods it has used are in memory.
 // Configuration is by environment; keys are read from files, never from the environment. A file that cannot be a key, by its size, is
-// refused; who else may read it is not looked at, as in the other binaries: that is for whoever mounts it (a Secret with
-// defaultMode 0440). A configuration error is written to stderr and the exit status is 2.
+// refused; who else may read it is not looked at, as in the other binaries: that is for whoever mounts it. (The manifests
+// mount Secrets with Kubernetes' default mode, 0644: this is the only process of its pod.) A configuration error is written to stderr and the exit status is 2.
 //
 //	IDP_BROWSER_SESSIONS_LISTEN             address of the MCP endpoint, POST /mcp (default 127.0.0.1:8592); a non-loopback address
 //	                                        needs IDP_BROWSER_PRIVATE_NETWORK=true (the operator's statement that only the gateway reaches it)
@@ -14,9 +14,21 @@
 //	                                        http://browser-sessions:8592/mcp. Required: there is no mode that believes an unsigned caller
 //	IDP_BROWSER_SESSIONS_SIGNING_KEY_FILE   the PRIVATE key of the messages to the pods (PEM, PKCS#8, Ed25519); the pods have the public
 //	                                        half (IDP_BROWSER_SESSION_MANAGER_KEY_FILE). Required
+//
+// Where the session pods are: exactly one of the two, a list or Kubernetes.
+//
 //	IDP_BROWSER_SESSIONS_PODS               the session pods, comma-separated host:port (a static list, for compose). A name that resolves
-//	                                        to several addresses is as many pods. Required
-//	IDP_BROWSER_SESSIONS_PROXY              the egress proxy's host:port as the PODS reach it (3128). Required
+//	                                        to several addresses is as many pods
+//	IDP_BROWSER_SESSIONS_KUBE_NAMESPACE     the namespace of the session pods. They are found and deleted through the cluster API, with the
+//	                                        pod's service account (get, list and delete on pods, in that namespace); every pod that is
+//	                                        there at the start is deleted
+//	IDP_BROWSER_SESSIONS_KUBE_SELECTOR      which of its pods they are: label=value, or several with commas. Required with the namespace
+//	IDP_BROWSER_SESSIONS_KUBE_PORT          the port of their messages (default 8591)
+//	IDP_BROWSER_SESSIONS_KUBE_NOT_READY_S   how long a pod may be there without being ready before it is deleted (default 180, 30 to 3600):
+//	                                        longer than a node needs to get the image
+//
+//	IDP_BROWSER_SESSIONS_PROXY              the egress proxy's host:port as the PODS reach it (3128). Required. On Kubernetes a name is looked
+//	                                        up for every claim and the pod is told the address: the pods ask no name server
 //	IDP_BROWSER_SESSIONS_PROXY_ADMIN        the proxy's admin URL as this process reaches it, http://host:3129. Required
 //	IDP_BROWSER_SESSIONS_PROXY_ADMIN_KEY_FILE  the SESSION admin key (at least 32 bytes), which only this process has. Required
 //	IDP_BROWSER_SESSIONS_TAG_KEY_FILE       the key of the hashes that stand for sessions, tenants and members in the logs (at least 32
@@ -28,8 +40,9 @@
 //	IDP_BROWSER_SESSIONS_ACTIONS            page-visible actions that one confirmation covers (default 30, at most that)
 //	IDP_BROWSER_SESSIONS_BITS               what they may tell the page together (default 240, at most that)
 //	IDP_BROWSER_SESSIONS_CALLS              tool calls of one session (default 200)
-//	IDP_BROWSER_SESSIONS_CALL_S             how long after its start a call may still begin something (default 50, at least 48: what it takes to
-//	                                        ask the pods, claim one and open an address). The gateway and idp-host wait for 60
+//	IDP_BROWSER_SESSIONS_CALL_S             how long after its start a call may still begin something (default 50, which is also the least:
+//	                                        what it takes at most to list the pods, ask them, look up the proxy, claim a pod and open an address, one after
+//	                                        the other). The gateway and idp-host wait for 60
 //	IDP_BROWSER_PORTS                       the ports an address may name (default 80,443; the list of the proxy and of the pods)
 //	IDP_BROWSER_TEST_ORIGINS                for tests only, as in the other binaries
 package main
@@ -47,12 +60,16 @@ import (
 	"time"
 
 	"idp-browser/internal/envcfg"
+	"idp-browser/internal/kube"
 	"idp-browser/internal/manager"
 	"idp-browser/internal/mcp"
 	wire "idp-browser/internal/sessionwire"
 )
 
 var version = "dev"
+
+// serviceAccount is where the token for the cluster API is. It is no setting: only a test has another one.
+var serviceAccount = kube.ServiceAccount
 
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -69,6 +86,8 @@ func main() {
 	keys, audience := r.File(s+"CALLER_KEYS_FILE"), r.String(s+"CALLER_AUDIENCE", "")
 	signing := r.File(s + "SIGNING_KEY_FILE")
 	pods := r.List(s+"PODS", nil)
+	namespace, selector := r.String(s+"KUBE_NAMESPACE", ""), r.String(s+"KUBE_SELECTOR", "")
+	podPort, notReady := r.Int(s+"KUBE_PORT", 8591, 1, 65535), r.Int(s+"KUBE_NOT_READY_S", 180, 30, 3600)
 	tenantsFile := r.String(s+"TENANTS_FILE", "")
 	d := manager.DefaultLimits
 	cfg := manager.Config{
@@ -117,8 +136,13 @@ func main() {
 	if cfg.Signer, err = wire.NewSigner(signing); err != nil {
 		die(s+"SIGNING_KEY_FILE is required, one PEM private key (Ed25519): %v", err)
 	}
-	if len(pods) == 0 {
-		die(s + "PODS is required: host:port of the session pods")
+	if (len(pods) == 0) == (namespace == "") {
+		die(s + "PODS (host:port of the session pods) or " + s + "KUBE_NAMESPACE (where they are on Kubernetes) is required, and not both")
+	}
+	for _, name := range []string{"KUBE_SELECTOR", "KUBE_PORT", "KUBE_NOT_READY_S"} {
+		if namespace == "" && os.Getenv(s+name) != "" {
+			die(s + name + " is about pods on Kubernetes: there is no " + s + "KUBE_NAMESPACE")
+		}
 	}
 	for _, p := range pods {
 		if host, port, err := net.SplitHostPort(p); err != nil || host == "" || port == "" {
@@ -126,6 +150,15 @@ func main() {
 		}
 	}
 	cfg.Pods = &manager.Static{Addrs: pods}
+	where := any(len(pods)) // for the log
+	if namespace != "" {
+		api, err := kube.New(os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT"), serviceAccount, namespace, selector)
+		if err != nil {
+			die(s+"KUBE_NAMESPACE, _KUBE_SELECTOR: %v", err)
+		}
+		cfg.Pods = &manager.Cluster{API: api, Port: podPort, NotReady: time.Duration(notReady) * time.Second}
+		where = "namespace " + namespace
+	}
 	if tenantsFile == "" {
 		log.Warn("no tenants file (" + s + "TENANTS_FILE): no tenant may browse")
 	} else if cfg.Tenants, err = manager.LoadTenants(tenantsFile); err != nil {
@@ -151,7 +184,7 @@ func main() {
 	ops.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	ops.HandleFunc("/readyz", func(w http.ResponseWriter, q *http.Request) {
 		if err := m.Ready(q.Context()); err != nil {
-			http.Error(w, "not ready: the egress proxy's admin port does not answer", http.StatusServiceUnavailable)
+			http.Error(w, "not ready: "+err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		fmt.Fprintln(w, "ready")
@@ -165,7 +198,7 @@ func main() {
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() { errc <- opsSrv.ListenAndServe() }()
-	log.Info("idp-browser-sessions listening", "version", version, "addr", listen, "ops", metrics, "pods", len(pods), "tenants", cfg.Tenants.Enabled(), "keys", callers.KeyIDs())
+	log.Info("idp-browser-sessions listening", "version", version, "addr", listen, "ops", metrics, "pods", where, "tenants", cfg.Tenants.Enabled(), "keys", callers.KeyIDs())
 	status := 0
 	select {
 	case <-ctx.Done():

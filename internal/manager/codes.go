@@ -65,7 +65,7 @@ var said = map[code]struct {
 	cNoPart:     {text: "The snapshot has no such part: its last line says how many there are."},
 	cOffSite:    {text: "This leads to %HOST%, outside the website the member confirmed, and was not opened. To go there, ask with browser_navigate (browser_link gives the address of a link); the member confirms it."},
 	cDowngrade:  {text: "This leads from an https page to an http page and was not opened. If the member needs that page, ask for its address with browser_open in a session of its own."},
-	cBadAddress: {text: "The address is not in a form that can be confirmed: write it as http:// or https://, a host name in ASCII and a path, with everything that is not plain ASCII percent-encoded, and without spaces, backslashes or a user name.%ADDRESS%"},
+	cBadAddress: {text: "The address is not in a form that can be confirmed: write it as http:// or https://, a host name in ASCII (punycode, never percent-encoded) and a path, with everything behind the host that is not plain ASCII percent-encoded, and without spaces, backslashes or a user name.%ADDRESS%"},
 	cNotAllowed: {text: "This address may not be opened: only public http and https addresses on the usual ports can be. Use another address."},
 	cDenied:     {text: "This organisation, or the platform, does not allow this website. Do not try to reach it another way: use another source."},
 	cRobots:     {text: "The website's robots.txt does not allow this page to be read by an automated reader, so it was not opened. Use another page or another source."},

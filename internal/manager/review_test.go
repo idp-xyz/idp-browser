@@ -216,7 +216,7 @@ func TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver(t *testing.T) {
 			t.Errorf("a call of %s: %v", d, err)
 		}
 	}
-	if MinCallTime != 48*time.Second { // the RUNBOOK says so
+	if MinCallTime != 50*time.Second { // the RUNBOOK says so
 		t.Errorf("%s", MinCallTime)
 	}
 }
@@ -280,7 +280,7 @@ func TestAPodIsOnlyWhoItsListSaysItIs(t *testing.T) {
 		}
 		r.refused("browser_open", address, cCapacity)
 		r.expect(name)
-		if m := r.metrics(); name != "no identity" && !strings.Contains(m, `pods_refused_total{reason=`) {
+		if m := r.metrics(); name != "no identity" && strings.Contains(m, `pods_refused_total{reason="stranger"} 0`) && strings.Contains(m, `pods_refused_total{reason="twice"} 0`) {
 			t.Errorf("%s is not counted:\n%s", name, m)
 		}
 	}

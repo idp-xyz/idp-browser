@@ -1,7 +1,11 @@
-# Default deny, then exactly the flows needed (ADR-0001 D12). Two kinds of pod, opposite rules:
+# Default deny in both namespaces, then exactly the flows needed (ADR-0001 D12, D37). In idp-browser:
 #   renderer  (Chromium)  may reach the proxy and nothing else; only idp-web may reach it
-#   proxy                 may reach the public internet and not the cluster; only the renderer pods may reach it
-# The renderer's DNS rule is the one exception to "only the proxy": the service resolves the proxy's Service name once per
+#   proxy                 may reach the public internet and not the cluster; the renderer pods, the session pods (3128) and the session
+#                         manager (3129) may reach it, and nobody else
+#   sessions  (manager)   may reach the cluster API, the session pods and the proxy's admin port; only the idp-mcp gateway and registry may reach it
+# and in idp-browser-sessions:
+#   session   (Chromium)  may reach the proxy's 3128 and nothing else, no name server either; only the session manager may reach it
+# The DNS rule of idp-browser is the one exception to "only the proxy" for the renderer: the service resolves the proxy's Service name once per
 # connection. Chromium cannot use it (it resolves no name itself: --host-resolver-rules), and a page cannot ask it anything.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -81,7 +85,8 @@ spec:
         - {protocol: TCP, port: 3128}
         - {protocol: TCP, port: 3129}
 ---
-# In, proxy: the proxy and admin ports from the renderer pods only; the ops port from the observability namespace.
+# In, proxy: the proxy and admin ports from the renderer pods; the ops port from the observability namespace; the proxy port from the session
+# pods, which are told a credential and register nothing; the admin port from the session manager, which does not browse.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -106,6 +111,21 @@ spec:
               kubernetes.io/metadata.name: observability
       ports:
         - {protocol: TCP, port: 9591}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-browser-sessions
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: session
+      ports:
+        - {protocol: TCP, port: 3128}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: sessions
+      ports:
+        - {protocol: TCP, port: 3129}
 ---
 # Out, proxy: to public addresses on 443 and 80. The proxy itself refuses every address the IANA special-purpose registries mark
 # as not globally reachable (internal/addr); the excepts below are its IPv4 part, and tests/deploy compares the two over the
@@ -145,3 +165,127 @@ spec:
       ports:
         - {protocol: TCP, port: 443}
         - {protocol: TCP, port: 80}
+---
+# In, session manager: the MCP port from the idp-mcp gateway, which makes the calls, and from the idp-mcp registry, which discovers the tools when
+# the target is registered (it can list them and cannot call one: a tools/call without the gateway's signature is refused by the service).
+# The ops port from the observability namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sessions-ingress
+  namespace: idp-browser
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sessions
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-mcp
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: gateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-mcp
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: registry
+      ports:
+        - {protocol: TCP, port: 8595}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+      ports:
+        - {protocol: TCP, port: 9595}
+---
+# Out, session manager: the cluster API, the session pods' one port, the proxy's admin port (DNS above). Not the proxy port: it does not browse.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sessions-egress
+  namespace: idp-browser
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sessions
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.20/32       # the Kubernetes API server: the control-plane endpoint (kubectl -n default get endpointslices kubernetes); replace
+      ports:
+        - {protocol: TCP, port: 6443}
+        - {protocol: TCP, port: 443}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-browser-sessions
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: session
+      ports:
+        - {protocol: TCP, port: 8591}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: proxy
+      ports:
+        - {protocol: TCP, port: 3129}
+---
+# The session pods. NetworkPolicies only add, so this can only be weakened by another policy in this namespace, which tests/deploy looks for.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: idp-browser-sessions
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# In: the session manager, on the port of the messages. (The kubelet's probes are not subject to NetworkPolicy.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: session-ingress
+  namespace: idp-browser-sessions
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: session
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-browser
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: sessions
+      ports:
+        - {protocol: TCP, port: 8591}
+---
+# Out: the proxy port of the egress proxy. No name server: the manager tells the pod the address with the claim.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: session-egress
+  namespace: idp-browser-sessions
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: session
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: idp-browser
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: proxy
+      ports:
+        - {protocol: TCP, port: 3128}

@@ -147,7 +147,7 @@ func object(props map[string]any, required ...string) map[string]any {
 // tools are the same whatever the settings: the gateway pins the schemas and the descriptions when somebody has reviewed them.
 func (m *Manager) tools() []mcp.Tool {
 	property := map[string]map[string]any{
-		"url":     {"type": "string", "minLength": 1, "maxLength": addr.MaxURL, "description": "The address: http:// or https://, a host name and a path, in ASCII (everything else percent-encoded), without spaces."},
+		"url":     {"type": "string", "minLength": 1, "maxLength": addr.MaxURL, "description": "The address: http:// or https://, a host name and a path, in ASCII (a host in punycode, never percent-encoded; everything else behind it percent-encoded), without spaces."},
 		"session": {"type": "string", "pattern": sessionShape.String(), "description": "The browsing session, as browser_open returned it."},
 		"ref":     {"type": "string", "pattern": refShape.String(), "description": "The number of a link in the latest snapshot, for example e12."},
 		"part":    {"type": "integer", "minimum": 1, "description": "Which part of the snapshot (default 1). Part 1 reads the page again; the later parts go on with that reading."},
@@ -258,7 +258,7 @@ func (m *Manager) open(c call, who owner, p Policy, to destination, au *audit, n
 		return mcp.Result{}, err
 	}
 	pods := m.pods(c.ctx)
-	s, victim, err := m.admit(who, p, pods)
+	s, err := m.admit(who, p, pods)
 	if err != nil {
 		return mcp.Result{}, err
 	}
@@ -269,9 +269,6 @@ func (m *Manager) open(c call, who owner, p Policy, to destination, au *audit, n
 			m.end(s, "not_opened")
 		}
 	}()
-	if victim != nil {
-		m.replace(victim)
-	}
 	if err := m.claim(c, s, pods); err != nil {
 		m.uncount(s)
 		return mcp.Result{}, err

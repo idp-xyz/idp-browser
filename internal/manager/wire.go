@@ -68,13 +68,24 @@ type patience struct {
 	claim  time.Duration
 	close  time.Duration // the pod kills its browser before it answers
 	proxy  time.Duration
+
+	// list is for the list of the pods, the same when a call waits for it and when they are tidied up: this process is not ready when a call
+	// could not get one
+	list     time.Duration
+	identity time.Duration // for the pods to say who they are, all of them together
+	name     time.Duration // to look up the proxy
+	retire   time.Duration // to delete a pod and to see that it is gone
+	round    time.Duration // to tidy up: what is left is for the next time
 }
 
-// forAction is what a window needs: to be opened, the pod's answer, to be closed. forClaim is that and a pod before it.
+// forAction is what a window needs: to be opened, the pod's answer, to be closed. forClaim is that and a pod before it, which is told where
+// the proxy is. forOpen is that and the list of the pods.
 func (p patience) forAction() time.Duration { return p.proxy + p.answer + p.proxy }
-func (p patience) forClaim() time.Duration  { return p.proxy + p.claim + p.forAction() }
+func (p patience) forClaim() time.Duration  { return p.name + p.proxy + p.claim + p.forAction() }
+func (p patience) forOpen() time.Duration   { return p.list + p.identity + p.forClaim() }
 
-var usual = patience{answer: 28 * time.Second, claim: 5 * time.Second, close: 7 * time.Second, proxy: 4 * time.Second}
+var usual = patience{answer: 28 * time.Second, claim: 5 * time.Second, close: 7 * time.Second, proxy: 4 * time.Second,
+	list: 2 * time.Second, identity: identityTime, name: 1500 * time.Millisecond, retire: 5 * time.Second, round: 30 * time.Second}
 
 // tell sends one message to the pod of l and reads its answer into out. Every error is a failure: what the pod refused, by the
 // table of codes.go, or the pod itself, after which it is not used any more. The caller's going away does not stop it: what the
