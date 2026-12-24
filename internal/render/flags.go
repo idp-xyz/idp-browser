@@ -85,7 +85,7 @@ func (c *Config) chromeOptions(dir string) []chromedp.ExecAllocatorOption {
 	o := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(c.ChromePath),
 		chromedp.NoInheritEnv,
-		chromedp.Env("HOME="+dir, "XDG_CONFIG_HOME="+dir+"/config", "XDG_CACHE_HOME="+dir+"/cache", "TMPDIR="+dir+"/tmp", "LANG=en_US.UTF-8", "PATH=/headless-shell:/usr/bin"),
+		chromedp.Env(ChromeEnv(dir)...),
 	}
 	for _, f := range c.chromeFlags(dir) {
 		o = append(o, chromedp.Flag(f.name, f.value))

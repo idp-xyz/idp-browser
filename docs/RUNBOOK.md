@@ -67,6 +67,19 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 会话的上限是代码里的常量，没有设置能抬高：寿命 60 分钟、窗口 30 秒、每个会话 32 条连接、全部会话 128 条（`_PROXY_MAX_CONNS` 小于 256 时是它的一半）、每个会话合计 5,000 条隧道/请求与 300 MiB。每个页面的预算就是上面给渲染的三个上限（`_PROXY_MAX_REQUESTS`、`_PROXY_MAX_BYTES`、`_PROXY_MAX_RESPONSE_BYTES`）：调它们，会话的页面跟着变。请求数是代理看得见的：CONNECT 隧道与明文请求，不是 TLS 里面的。
 
+会话 Pod（`cmd/idp-browser-session/main.go`，ADR D20 到 D26；**现在没有部署用它**，清单里没有）：与渲染器同一个镜像，入口换成 `/idp-browser-session`。消息的格式见 README"The messages of a session pod"。
+
+| 设置 | 缺省 | 说明 |
+|---|---|---|
+| `IDP_BROWSER_SESSION_LISTEN` | `127.0.0.1:8591` | 收消息的地址；非回环地址要 `IDP_BROWSER_PRIVATE_NETWORK=true`（运维声明：只有会话管理服务到得了） |
+| `IDP_BROWSER_SESSION_MANAGER_KEY_FILE` | 必填 | 管理服务的**公钥**：一个 PEM，Ed25519。造一对：`openssl genpkey -algorithm ed25519 -out manager.key && openssl pkey -in manager.key -pubout -out manager.pub`，私钥只给管理服务 |
+| `IDP_BROWSER_SESSION_WRITABLE_DIRS` | 必填 | 容器里**每一个**可写的目录，逗号分隔，例如 `/profile,/tmp,/dev/shm`；其中要有配置目录。启动时有一个不存在或不空，就以退出码 1 不启动（它不删任何东西）。认领时在配置目录里留一个文件 `claimed`，之后同一个配置目录上不会再起来 |
+| `POD_UID` | 随机 | 消息绑定的身份：Kubernetes 里用 downward API 给 `metadata.uid` |
+| `IDP_BROWSER_SESSION_MEMORY_MB` | 1536 | 浏览器进程树比认领时多出这么多，会话就结束（`memory`）。看增长，同 `_RENDER_MEMORY_MB` |
+| `IDP_BROWSER_SETTLE_MS`、`_CHROME`、`_PROFILE_DIR`、`_NO_SANDBOX`、`_ISOLATED_BY`、`_PORTS`、`_TEST_ORIGINS` | 同渲染器 | |
+
+代理的地址、凭据、寿命、空闲、每个动作的时间随认领来，不是设置。退出码：0 会话结束了（不管为什么），1 起不来（目录不空、Chromium 起不来），2 设置不对。没有指标，也没有运维口：探活用 `GET /v1/identity`。
+
 ## 4. Chromium 镜像
 
 - **用的是什么**：chromedp 的 `headless-shell`（Docker Hub `chromedp/headless-shell`，基于 Debian trixie-slim），Chromium **159.0.8154.13**，多平台索引的摘要 `sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9`（`deploy/Dockerfile` 里的 `CHROMIUM_IMAGE`）。许可：Chromium 与其第三方组件各自的许可（BSD-3-Clause 为主），驱动库 chromedp 与 cdproto 是 MIT。
@@ -122,6 +135,21 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 | gVisor 下 Chromium 起不来 | 见平台 `deploy/kubernetes/RUNBOOK.md` 的 gVisor 条目（平台 `systrap`/`kvm`） | 同那里 |
 | `make test-browser` 找不到镜像 | Docker 拉不动 Chromium 基础镜像 | 第 4 节：crane 经镜像站 |
 | `make test-browser` 里 Chromium 起不来："No usable sandbox" | 容器的 seccomp 档拦了用户命名空间 | `Makefile` 里已有 `seccomp=unconfined`；在别的容器环境里要同样放开，或用 gVisor 加 `IDP_BROWSER_TEST_NO_SANDBOX=gvisor` |
+
+会话 Pod（看它的日志：一条消息一行，`path`、`code`、`ms`，没有地址）：
+
+| 现象 | 原因与办法 |
+|---|---|
+| 退出码 1，`the pod is not clean` | `_WRITABLE_DIRS` 里有东西，或目录不存在（名字写错）。里面是 `claimed`：这个 Pod 已经有过它的会话，删掉 Pod。compose 里容器重新启动时 tmpfs 应当是新的；是普通卷就换成 tmpfs |
+| 退出码 2 | 设置不对，stderr 说是哪一个 |
+| 每个 https 网站都是 `robots_unreachable` | Pod 自己取 `robots.txt`：先看代理的审计里有没有这个主机，再看是不是窗口没开（`window_closed`） |
+| `not_allowed`，`detail` 是 `not_public`、`denied_host`、`unresolved`、`port` | 代理拒绝了这个主机，原因是代理的 |
+| `already_claimed` | 有别人先认领了它：查是不是有两个管理服务 |
+| `session_ended`，`ended: memory` | 页面太重；一个会话里翻过的页面的内存加在一起算 |
+| `page_stuck` | 页面的脚本或布局不停；会话还在，去别的页面或结束它 |
+| `session_ended`，`ended: browser_failed` | 浏览器、页面的进程或标签页没了 |
+| 应答里有 `requestsRefused` | 页面要的请求超过 300 个，多的没有发 |
+| `load_failed`，`detail: ERR_TUNNEL_CONNECTION_FAILED` | 代理没给隧道：窗口关着、预算用完或源站没应答，看代理的审计 |
 
 ### 7.1 用真实网页冒烟：`make smoke-real`
 

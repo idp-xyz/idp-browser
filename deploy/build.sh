@@ -12,6 +12,7 @@ OUT=build/image
 umask 022
 rm -rf "$OUT" && mkdir -p "$OUT/browser" "$OUT/proxy"
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$OUT/browser/idp-browser" ./cmd/idp-browser
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$OUT/browser/idp-browser-session" ./cmd/idp-browser-session
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$OUT/proxy/idp-browser-proxy" ./cmd/idp-browser-proxy
 cp deploy/Dockerfile "$OUT/browser/Dockerfile"
 cp deploy/Dockerfile.proxy "$OUT/proxy/Dockerfile"

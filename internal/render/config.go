@@ -86,16 +86,8 @@ func DefaultConfig() Config {
 // Validate refuses a configuration the service must not start with. In particular it refuses --no-sandbox without the
 // statement that the pod is isolated by gVisor or Kata (ADR-0001 D9).
 func (c *Config) Validate() error {
-	if c.NoSandbox {
-		switch c.IsolatedBy {
-		case "gvisor", "kata":
-		case "":
-			return errors.New("--no-sandbox is refused: Chromium's own sandbox is switched off only in a pod that runs under gVisor or Kata; set IDP_BROWSER_ISOLATED_BY=gvisor or kata to say it does")
-		default:
-			return fmt.Errorf("IDP_BROWSER_ISOLATED_BY %q is not gvisor or kata", c.IsolatedBy)
-		}
-	} else if c.IsolatedBy != "" && c.IsolatedBy != "gvisor" && c.IsolatedBy != "kata" {
-		return fmt.Errorf("IDP_BROWSER_ISOLATED_BY %q is not gvisor or kata", c.IsolatedBy)
+	if err := CheckIsolation(c.NoSandbox, c.IsolatedBy); err != nil {
+		return err
 	}
 	switch {
 	case c.ChromePath == "":
@@ -116,6 +108,20 @@ func (c *Config) Validate() error {
 		return errors.New(c.blockTypesError())
 	case c.ProfileDir == "":
 		return errors.New("no profile directory (IDP_BROWSER_PROFILE_DIR; a tmpfs)")
+	}
+	return nil
+}
+
+// CheckIsolation refuses --no-sandbox without the statement that the pod is isolated by gVisor or Kata.
+func CheckIsolation(noSandbox bool, isolatedBy string) error {
+	switch isolatedBy {
+	case "gvisor", "kata":
+	case "":
+		if noSandbox {
+			return errors.New("--no-sandbox is refused: Chromium's own sandbox is switched off only in a pod that runs under gVisor or Kata; set IDP_BROWSER_ISOLATED_BY=gvisor or kata to say it does")
+		}
+	default:
+		return fmt.Errorf("IDP_BROWSER_ISOLATED_BY %q is not gvisor or kata", isolatedBy)
 	}
 	return nil
 }

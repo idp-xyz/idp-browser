@@ -35,6 +35,7 @@ RUN set -eu; mkdir -p /out/usr/lib64 /out/etc /out/profile /out/tmp; \
 FROM scratch
 COPY --from=chromium /out/ /
 COPY idp-browser /idp-browser
+COPY idp-browser-session /idp-browser-session
 # no files to write outside the profile directory (a tmpfs in the pod) and /tmp
 USER 10600:10600
 ENV IDP_BROWSER_CHROME=/headless-shell/headless-shell IDP_BROWSER_PROFILE_DIR=/profile
