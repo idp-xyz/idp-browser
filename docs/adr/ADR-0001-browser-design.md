@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 已接受（2026-11-24，随任务 L1-1 与 L1-2；平台计划 `docs/adr/browser-capability-plan.md`，2026-11-23 确认，选择点 1 到 7 均按建议）；D15 到 D19 随第 2 层的批次 L2-1（2026-12-24，平台 `docs/adr/browser-layer2-design.md` 第 3 节）；D20 到 D26 随批次 L2-2（2026-12-24，同一份设计的第 2、4、9、13 节） |
-| 范围 | 渲染池服务（`cmd/idp-browser`）、浏览器出网代理（`cmd/idp-browser-proxy`）、Chromium 镜像与加固、回收与审计、部署清单。不含：idp-web 一侧的调用与新原因码（L1-3）、compose 与 kind 的接入、PATH M6 和 BOM（L1-4）、第二、三层（会话、接管），第二层有出网代理的那一半（D15 到 D19）和会话 Pod（D20 到 D26），没有会话管理服务 |
+| 状态 | 已接受（2026-11-24，随任务 L1-1 与 L1-2；平台计划 `docs/adr/browser-capability-plan.md`，2026-11-23 确认，选择点 1 到 7 均按建议）；D15 到 D19 随第 2 层的批次 L2-1（2026-12-24，平台 `docs/adr/browser-layer2-design.md` 第 3 节）；D20 到 D26 随批次 L2-2（2026-12-24，同一份设计的第 2、4、9、13 节）；D27 到 D33 随批次 L2-3a（2026-12-24，同一份设计的 8a、第 2 到 4 节、8.3、13b） |
+| 范围 | 渲染池服务（`cmd/idp-browser`）、浏览器出网代理（`cmd/idp-browser-proxy`）、Chromium 镜像与加固、回收与审计、部署清单。不含：idp-web 一侧的调用与新原因码（L1-3）、compose 与 kind 的接入、PATH M6 和 BOM（L1-4）、第二、三层（会话、接管），第二层有出网代理的那一半（D15 到 D19）、会话 Pod（D20 到 D26）和会话管理服务（D27 到 D33，不含 Kubernetes 上找 Pod 与删 Pod） |
 | 依据 | 计划第 0 到 3 节、第 6 节 D1 与 D2、第 8 节选择点 1（独立组件）、2（Go 加 chromedp）、7（只在 `needs_script` 渲染，加租户的"总是渲染"名单，由 idp-web 处理）；idp-web ADR-0001 D2、D6 到 D8、D12、D13；idp-sandbox ADR-0001 D13、D22、D24（快乐眼球）；idp-mcp ADR-0001 D44（调用者断言）；RFC 8305 |
 
 ## 1. 背景与边界
@@ -40,6 +40,13 @@
 | D24 | **读页面：一段脚本，跑在隔离的脚本环境里（`read.js`），不用无障碍树。** 一次遍历给出按阅读次序的条目（标题、文字、链接、按钮、输入框、图片的替代文字、别的来源的框架只有主机名），`extract` 用同一个遍历的另一种拼法。**上限在页面的进程里就执行**，过了的不出来；拼应答时再执行一遍。所有属性经原型上的 getter 读：表单域与图片的 `name` 能盖住节点自己的属性（DOM clobbering），隔离环境也挡不住这个。链接的地址是浏览器解析好的 `href`，再过 `internal/addr`；不是 http(s) 的没有编号。**编号**在一代之内一个地址一个、不改：页面改了链接、又取了一次快照，旧编号还是旧地址。每个页面的应答都说这一代有多少个编号（`refs`）：一次 `follow` 能带出多少信息由它定，管理服务按它计费。每次主框架导航（含只改锚点与 `pushState`）换一代。同源的框架展开（至多三层），开放的 shadow root 展开。**页面察觉不到被读**：不滚、不聚焦、不改、不开窗口、不在它的环境里跑任何东西（唯一放进页面环境的是第 1 层那一行：文档开始时拿掉 `navigator.serviceWorker`）。 | 平台设计 4、4.2、4.3 与第 13 节，**在这一版 Chromium 上问过**（`TestFindingsAboutThisChromium`）：无障碍树读起来页面也察觉不到，链接也有解析后的地址，封闭的 shadow root 它也有；但它**漏掉** `content-visibility: auto` 里还没显示的文字，而且只能整棵要、没有上限（量过：400 个短段落的页面是 393 KB），页面有多大，进 Pod 内存的应答就有多大。所以"无障碍树覆盖整个文档"不成立，用隔离环境 |
 | D25 | **`robots.txt`（`internal/robots`）由 Pod 自己取。** 解析器与它的测试表是 idp-web 的复制；规则也是它的：4xx 等于没有，5xx、没应答、坏应答等于全部禁止（`robots_unreachable`），重定向至多 5 次；产品标识 `idp-web`。每个来源取一次，失败记一分钟，时间用完不算答案；至多记 256 个来源，**换站就换一张新表**——一个站能用自己的子域名把表填满，不该由成员之后确认的站来承担。经会话的登记，**http 的也走 CONNECT**：这样代理拒绝一个主机（不是公网、在禁止名单上）不会被当成那个网站的 403，直接答 `not_allowed` 与代理的原因。根证书内嵌（`golang.org/x/crypto/x509roots/fallback`，与 idp-web 同一版本），只在这个二进制里。 | 平台设计 4.4。基础镜像没有 CA 证书；没有内嵌的根证书，每个 https 网站都会被答成 `robots_unreachable` |
 | D26 | **Pod 自己结束的理由与各项上限。** 寿命（认领时给，至多 60 分钟）、多久没有一条签过名的消息（`status` 就是心跳）、浏览器进程树比认领时多出 `IDP_BROWSER_SESSION_MEMORY_MB`（1536，看增长，同 D11；认领时读不出内存，认领就失败，不然看门狗等于没有）、页面或浏览器进程崩溃、本进程自己的错误（`fault`）。每个动作至多认领时给的时间（至多 30 秒）：加载用到只剩几秒为止，留给读页面；页面还没好就照样读，`settled: false`；什么都没来，答 `load_timeout`，停掉这次导航，原来的页面还在。对话框（`alert`、`confirm`、`beforeunload`）一律关掉，不然页面与 Pod 一起等。一个页面的应答：4,000 个条目、192 KiB 文字、2,000 个编号、看 100,000 个节点、1.5 秒；碰到哪个写在 `cut` 里。**一个页面的请求**：一个会加载的动作从开始到答复至多 300 个（与第 1 层渲染器同一个数，不算跳过的图片、媒体、字体；主框架自己的文档也算），**读页面的时候也数**——管理服务拿到答复才关窗口，页面能把读拖长、让 worker 接着发；多的在浏览器里拒绝，应答里说拒了多少（`requestsRefused`），用完了就一直没有，直到去下一个页面；代理只看得见隧道，HTTP/2 下一条隧道能带上千个请求去打别人。重新开始数只在本进程去的新地址提交的时候，页面自己刷新、自己跳转不算新的（同代理的页面预算，D17）；本进程自己的导航不会因为页面把数用完而被拒。**30 个动作的预算、配额、站点间隔不在这里**：管理服务按**消息的种类**数，`pageVisible` 就是种类：`open`、`navigate`、`follow`、`back`、`scroll` 只要签名过了就是 `true`，被拒的也是——管理服务在发之前就开了窗口，一直在试着连网的页面看得见窗口开过。 | 平台设计第 2 节的上限、T5、T12。验证码与拒绝页用第 1 层的判据（D4），写在 `challenge` 里：T12 要"停下报告"，而看得到源码的只有 Pod |
+| D27 | **会话管理服务（第 2 层，L2-3a）：第四个二进制 `cmd/idp-browser-sessions`，网关后面的一个 MCP 服务，恰好一个副本。** 它有会话表、配额与预算、代理的会话管理密钥、给 Pod 签消息的私钥，也写模型读到的文字；它不跑浏览器，依赖里没有 chromedp。**MCP 与调用者断言是 idp-web `internal/mcp` 的复制**（连同测试与向量），有意不同的四处，写在 `mcp.go` 开头：重放表（65,536 个编号）满了拒绝（idp-web 的那一份在 4,096 个以上只清过期的，之后不设上限地长下去）；**没有验证者就没有服务**，相信没签名的调用者的那一支与只为它服务的 `MetaCaller`、`Owner` 都删了，不是"到不了"而是没有；请求至多读 64 KiB（网关发得出的最大的一个：2,048 个字符的地址在 JSON 里至多写成六倍，12 KiB，断言 8 KiB，加上其余不到 32 KiB），因为验签之前就要读完、解析；断言被拒时，工具名只在真有这个工具时才写进日志，否则写 `unknown`，原因截到 200 字节——那时说话的可以是任何人。断言先验，之后才看工具名与参数；断言里没有租户或没有成员的，答 `no_caller`。**参数逐个字段按原样的名字读**：`encoding/json` 不分大小写，`url` 与 `URL` 同时出现时会用后一个，成员确认的是一个地址、打开的是另一个；多一个字段、换一种写法都是 `invalid_arguments`。**地址的写法在花掉会话之前就判**：规则从 Pod 里移到 `internal/confirm`（同一段代码，Pod 照旧自己再判一遍），不合的在这里就答 `bad_address` 与可以重新请求的写法，不占 Pod，不计当天的数；发给 Pod 的是判过的那个写法。**打开的就是成员看到的**：路径里有 `{ } | ^` 之类的字符时，`net/url` 会把整个路径解码再编码，旁边的 `%2F` 就成了斜杠（确认的是 `/a%2Fb|c`，打开的是 `/a/b%7Cc`）；现在只把这几个字符编码，其余一个字节不动，而且主机之后的部分与写的不完全相同（补上的第一个 `/` 除外）就拒绝，答要打开的那个写法，让成员确认它。一个地址多长，按写出去的样子算（2,048），Pod 与管理服务于是不会一个收、一个不收。 | 平台设计 8a、T6、T10、T14。断言与 D7 的（idp-web 给渲染器签的，`internal/caller`）是两回事 |
+| D28 | **会话属于（租户、成员）两个字段，分开比。** 不是主人，与没有这个会话，答的是逐字节相同的一句（`no_such_session`）；主人自己的、结束不到两小时的会话答 `session_ended`。**名字各是各的**：模型拿到的标识、对 Pod 用的会话号、代理上的登记号与令牌是四个互不相干的随机数，前一个不告诉任何人；日志与代理审计里的会话、租户、成员是带密钥的哈希（HMAC-SHA256，各段带长度，`_TAG_KEY_FILE`），代理审计的 `session` 与这里的相同，可以对得上。一个会话一次一个动作（`busy`）；空闲 10 分钟、寿命 60 分钟、200 次工具调用，到了就结束。**每个成员一个会话**：再开一个时，前一个在最近两分钟里用过就答 `busy`，空着的才结束它、换新的；没有 Pod 可用时不为此结束前一个。前一个在**旁边**结束，新的不等它：新会话用不着它的 Pod，它关得慢不该吃掉认领要的时间；停服务时会等它结束完。配额与 `busy` 先看，再去问 Pod。`browser_navigate` 遇到已经没有的会话（结束了、管理服务重启过、别人的）就新开一个，答复里是新的标识。调用者等不及走了：新开的会话当场结束（没有人知道它的标识，留着只会挡住下一次）；已有的会话留着，但那一份快照不算给模型看过。 | 平台设计第 2 节、8a、T6 |
+| D29 | **Pod 从一个接口来（`Pods`：列出、收走），用没用过只由管理服务记。** **身份是名单给的，不是 Pod 自报的**：Kubernetes 上是接口服务器给的 UID；管理服务再问每个 Pod 的 `/v1/identity`，与名单上的不同（`stranger`）、同一个身份在名单里出现两次（`twice`，两个都不用），都不用、计数。选一个答 `fresh`、而且这个身份从没选过的，**在认领之前**记成用过；认领失败、超时、答的是别的 Pod，都算用过，再换下一个，至多三个。每次认领都新做登记与令牌：收到过认领的 Pod 读过里面的凭据，不管它答了什么。例外只有一个：登记没做成，或调用者走了、时间不够，Pod 什么都没听到，它不算用过（否则代理断一会儿，静态名单里的 Pod 就全废了）。答 `already_claimed` 的单独计数（告警看它），不叫它关闭（它不听这个会话的），但照样收走：Kubernetes 上只有一个管理服务，答这个的 Pod 不是在说谎，就是被别人占了，留着只会让容量变小。**这一批只有静态名单**（compose）：`_PODS` 是 `host:port`，一个名字解析出几个地址就是几个 Pod，之后一直用解析出的地址；会话结束后容器自己重启，新进程有新身份，才会再被选中。静态名单没有别人可问，身份只能是 Pod 自报的——后果写在第 5 节。**给 L2-3b**：实现 `List`（不含正在终止的）与 `Retire`；一直 `silent` 的 Pod 也要收走（D26、第 5 节），接口的注释写了。 | 平台设计第 2 节、T7、T8 |
+| D30 | **窗口与预算。** 次序：记账 → 等这个站的间隔 → 开窗口（30 秒）→ 发给 Pod（动作 25 秒，这边至多等 28 秒）→ 关窗口 → 答复。打开、去别的地址、跟随、后退开"新页面"的窗口，滚动开同一页的；取快照、取链接、提取、结束**从不开**。关窗口在每一条路上：Pod 拒绝、没有应答、应答不对、本进程 panic；**没能确认开没开、关没关的，会话就结束**，登记一注销，窗口也没了。**一次确认的预算**（T3）：30 个页面看得见的动作，合计 240 比特；跟随记 ceil(log2(那一代的编号数))，至少 1，滚动与后退各 1；在开窗口之前记，之后不管结果如何都不退。超了答 `follow_budget`，什么都不发。经确认的打开或导航**成功**才清零。三个数可以调小，不能调大：29 字节是负责人接受的。**编号属于模型最后看到的那一代**：模型只给 `ref`，管理服务带上那一代的号，页面换了代就是 `stale_ref`。第二段起的快照取自第一段那次读到的，不重读：段与段之间对得上，编号也不会变成另一代的。**站点间隔**（缺省 2 秒，按租户、按可注册域名）：不够就等，后来的排在后面；每个开窗口的动作都等，滚动也算；等的是要去的那个站，页面上的动作等的是页面所在的站。**一次调用只有一个期限**（缺省 50 秒，网关与 idp-host 都等 60 秒）：过了就不开始新的一步——再认领一个 Pod 要剩 45 秒，开窗口要剩整个动作的 36 秒，等间隔等到不够的不等，会话没了要新开也一样；答 `capacity` 或 `busy`，窗口没开过。期限至少 48 秒（问两遍身份 3 秒，加上 45 秒），再短就什么地址都打不开，启动时就拒绝。**调用者走了**（请求断了）也一样，在每次认领之前、开窗口之前再看：不然成员确认过的地址会在没有人等的时候被打开，一次性的链接就用掉了。已经开始的总是做完：窗口关上，没成的会话结束，所以最坏的一次比期限多出十几秒。 | 平台设计第 2、3、4 节、8a、13b |
+| D31 | **模型读到的文字由管理服务写（T11，`text.go`）。** Pod 给的是数据，这里拼成一行一项。**靠的是形状，不是认出坏话**：来自页面的每个字符串都在一行里、在一对引号之间，里面没有双引号，也没有方括号（主机名也放在引号里：去哪儿是页面挑的；地址那一行不放，开头说明地址与主机名都是页面选的），所以行、`[e12]`、注解、框架的那一行永远是管理服务写的。改写：空白与换行压成一个空格；控制字符、双向与零宽字符、标签字符、变体选择符去掉；`"` 变 `'`；方括号与样子像它的（全角、鱼尾、龟壳等，名单同 idp-host 的 `webcite.go`）和字符引用（`&#91;`）变 `⟦⟧`，与 idp-host 对页面里 `[3]` 的写法一致；长度截到 2,000 或 300 个字符。主机名只收主机名的字符，不像的写"another website"；输入框的种类、停下的原因码、`cut` 的名字只收认得的；验证码只说有，不写 Pod 给的字；地址只收能解析的可见 ASCII，方括号写成 `%5B`、`%5D`。一段至多 200 个编号、15 KiB（连头带尾；idp-host 一个结果给模型 16 KiB）。`browser_extract` 的正文是拿来读的，保留换行与代码里的方括号，只改写读起来像编号的（`[e5]` 及各种变体）；**像 idp-web 的 `web_fetch` 一样分段**：`offset` 进，`start`、`end`、`total`、`nextOffset`、`truncated` 出，一段 12 KiB，小于 idp-host 截断的 16 KiB，所以 idp-host 那句"带 offset 再要"对它也成立；每次都重读页面，工具说明里写了。 | 平台设计 4.2、4.3、T11。只认"像编号的"总会漏一种写法；形状不会 |
+| D32 | **Pod 的应答按敌意处理。** 至多 1 MiB、限时、严格 JSON、不跟重定向、不解压、一个请求一条连接；页面的编号、种类、代、地址逐项核对，有一项不对就是 `pod_failed`，会话结束，Pod 给的字一个也不重复，日志里也没有。**页面与正文的地址必须在成员确认过的站上**（可注册域名）：不然被攻破的 Pod 说自己在银行的网站上，模型就在银行的地址下读它写的字，`browser_extract` 还给成员一条指向银行的引用。确认过的导航成功之后只认新的站；失败之后新旧两个都认——被拒的把 Pod 留在旧站，没加载出来的留在新站，两个都是成员确认过的。链接是不是离开网站，按它的地址判，不听 Pod 的。拒绝只认名单里的原因码，而且 HTTP 状态要对得上；每个码一句固定的英文，能填进去的只有两样：核对过形状的主机名（`off_site`），和 Pod 建议的另一种写法（`bad_address`，必须能解析、而且与请求的是同一台主机）。`session_ended`、`wrong_pod`、`not_claimed` 与连不上，都算会话没了；代理拒开窗口的原因里，只有说会话本身的四个（`expired`、`limit_session_requests`、`limit_session_bytes`、`no_such_session`）算，别的（密钥不对）是 `unavailable`，运维的错不会变成又开一个会话。**结束的次序**：不再转发 → 注销代理的登记并取回用量 → 让 Pod 关闭 → 收走 Pod → 忘掉会话；认领之后任何一步失败都走这一遍；每一步各自兜着，前一步出了什么错（本进程的错也算）都不耽误后一步。 | 平台设计第 2 节、T8 |
+| D33 | **配额、租户文件、审计、指标、自己的错误。** 租户文件的形状与 idp-web 的相同（`default`、`tenants.<id>`，不认识的键报错，缺省关），键是平台设计 8.3 的那些加 `denyHosts`；名单在登记时交给代理，这里也先查一遍。计数按 UTC 日，在内存里，重启清零。每个租户同时的会话缺省比 Pod 少一个，至少一个。字节用代理在会话结束时说的数；**代理说不出来的**（重启过，或忘了），开过窗口的会话按 300 MiB 算，不按 0 算：正是用到上限的会话最可能被代理先忘掉。没成的会话（没有 Pod 接）不计。**审计每次调用一行**：工具、结论、原因、毫秒、租户、调用者与会话的哈希、主机名——没有放地址、编号、标识、成员的字段。**本进程的 panic 只结束那一个会话**，计数，日志里有堆栈、没有 panic 带的字（可能是页面上的）；后台的回收、并排去问 Pod 的 goroutine 也一样：进程倒了等于给所有人清零配额。运维口与 MCP 的口一样，非回环地址要声明 `IDP_BROWSER_PRIVATE_NETWORK`。 | 平台设计 8.3、T12、T13 |
 
 ## 3. 反向验证（每个控制移除一次，看对应的测试失败，再恢复）
 
@@ -167,7 +174,7 @@
 | W13 | Pod：没有被扣住过的文档不判（提交时不判，读之前也不判） | `browser.go` `late` | `TestSessionADocumentThatWasNotHeldIsLeftWhenItArrives`、`TestSessionAPageThatWasFetchedAheadIsJudgedBeforeItIsRead` |
 | W14 | Pod：不判，读之前与之后也不核对已提交的地址。**要这两处一起去掉**，`TestSessionWhatIsCommittedOutsideTheSiteIsLeftAndNotRead`（`blob:` 与空白页）才红：只去掉判断（W13），读回来的地址拦住它；只去掉读回来核对，没有任何测试红 | `browser.go` `late`、`read.go` `inside` | `TestSessionADocumentThatWasNotHeldIsLeftWhenItArrives`、`TestSessionAPageThatWasFetchedAheadIsJudgedBeforeItIsRead`、`TestSessionWhatIsCommittedOutsideTheSiteIsLeftAndNotRead` |
 | W15 | Pod：动作之间页面可以导航（同时不问 robots.txt）。只把 `if action == nil` 去掉，同一个测试以 panic 结束：测试进程整个退出，**没有 `--- FAIL` 行**，数红的脚本要把 panic 一起数 | `browser.go` `step` | `TestSessionAPageDoesNotNavigateBetweenTheActions` |
-| W16 | Pod：地址写成什么样都收 | `rule.go` `typed` | `TestEveryMessageThatLoadsIsVisibleToThePage`、`TestSessionAddressesInAnotherFormAreRefusedWithTheFormToAskFor`、`TestTypedAddressesAreNormalisedOrRefusedWithTheFormToAskFor` |
+| W16 | Pod：地址写成什么样都收（规则现在在 `internal/confirm`，在那里重做过） | `confirm/confirm.go` `Typed` | `TestEveryMessageThatLoadsIsVisibleToThePage`、`TestSessionAddressesInAnotherFormAreRefusedWithTheFormToAskFor`、`TestTypedAddressesAreNormalisedOrRefusedWithTheFormToAskFor` |
 | W17 | Pod：每次读都重新编号 | `read.go` `page` | `TestARefIsOneAddressUntilTheGenerationEnds`、`TestSessionFollowGoesWhereTheLinkLedWhenItWasRead` |
 | W18 | Pod：编号活过它那一代 | `read.go` `lookup` | `TestARefIsOneAddressUntilTheGenerationEnds`、`TestSessionALinkToAFragmentIsANewGenerationWithoutALoad`、`TestSessionNavigationInsideTheSiteIsAllowedAndEndsTheRefs` |
 | W19 | Pod：只改锚点不换代 | `browser.go` `mainEvent` | `TestSessionALinkToAFragmentIsANewGenerationWithoutALoad` |
@@ -232,8 +239,149 @@
 | W79 | Pod：主框架自己的文档不算请求 | `browser.go` `paused` | `TestSessionAPageThatNavigatesItselfForEverIsCut`、`TestTheRequestsOfAPageAreCounted` |
 | W80 | Pod：认领的标记放在名单的第一个目录里，不在配置目录里 | `pod.go` `claim` | `TestSessionAPodThatHadItsSessionDoesNotStartAgain` |
 | W81 | Pod：页面把请求用完，本进程自己的导航也被拒 | `browser.go` `paused` | `TestTheRequestsOfAPageAreCounted` |
+| M1 | 管理：断言：重放表满了照收 | `mcp/assertion.go` | `TestAFullReplayTableRefusesAndExpiredIdsMakeRoom` |
+| M2 | 管理：没有验证者也建 MCP 服务 | `mcp/mcp.go` | `TestTheServerTakesTheCallerFromTheAssertionOnly` |
+| M3 | 管理：断言里没有租户也收 | `manager/tools.go` | `TestTheAssertionIsVerifiedBeforeAnythingOfTheCallIsRead` |
+| M4 | 管理：参数里不认识的字段忽略 | `manager/tools.go` | `TestArgumentsAreExactlyTheFieldsOfTheSchema` |
+| M5 | 管理：参数的名字不分大小写（`url` 与 `URL` 用后一个） | `manager/tools.go` | `TestArgumentsAreExactlyTheFieldsOfTheSchema` |
+| M6 | 管理：会话标识的格式不查 | `manager/tools.go` | `TestArgumentsAreExactlyTheFieldsOfTheSchema` |
+| M7 | 管理：编号的格式不查 | `manager/tools.go` | `TestArgumentsAreExactlyTheFieldsOfTheSchema` |
+| M8 | 管理：没打开的租户也能用 | `manager/tools.go` | `TestATenantThatIsNotTurnedOnCannotBrowse` |
+| M9 | 管理：不比会话的主人 | `manager/manager.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse`、`TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M10 | 管理：只比成员，不比租户 | `manager/manager.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse` |
+| M11 | 管理：租户与成员拼成一个串来比 | `manager/manager.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse` |
+| M12 | 管理：别人的会话有自己的一种答复 | `manager/manager.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse`、`TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M13 | 管理：会话结束了，谁问都告诉 | `manager/manager.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse` |
+| M14 | 管理：用过的 Pod 再说自己 `fresh` 就再用 | `manager/manager.go` | `TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` |
+| M15 | 管理：认领失败的 Pod 不算用过 | `manager/manager.go` | `TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` |
+| M16 | 管理：已被认领的 Pod 不收走 | `manager/manager.go` | `TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` |
+| M17 | 管理：`already_claimed` 不计数 | `manager/manager.go` | `TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` |
+| M18 | 管理：下一个 Pod 拿到上一个读过的令牌 | `manager/manager.go` | `TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` |
+| M19 | 管理：代理没给登记，Pod 也算用过 | `manager/manager.go` | `TestNothingNewBeginsWhenTheCallerHasGone`、`TestWhenTheProxyRefusesThereIsNoSessionAndThePodIsNotUsedUp` |
+| M20 | 管理：Pod 答了，窗口不关 | `manager/manager.go` | `TestAPanicWhileTheWindowIsOpenClosesIt`、`TestAPodIsOnlyWhoItsListSaysItIs`、`TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestAPodThatIsAlreadyClaimedIsCountedTakenAwayAndNotAskedAgain` 等 14 个 |
+| M21 | 管理：窗口没关成也当成功 | `manager/manager.go` | `TestTheWindowIsClosedWhateverHappens` |
+| M22 | 管理：不知道开没开的窗口不去关 | `manager/manager.go` | `TestTheWindowIsClosedWhateverHappens` |
+| M23 | 管理：取快照开窗口 | `manager/tools.go` | `TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse`、`TestASiteIsVisitedAtMostEveryTwoSecondsByATenant`、`TestEveryFailureAfterTheClaimEndsTheSessionInOrder`、`TestTheLaterPartsAreOfTheReadingThatPartOneBegan` 等 5 个 |
+| M24 | 管理：滚动开"新页面"的窗口 | `manager/tools.go` | `TestAPanicWhileTheWindowIsOpenClosesIt`、`TestAWrongKeyOfTheProxyIsNotTheEndOfASession`、`TestOneActionAtATime`、`TestTheWindowOfEveryTool` |
+| M25 | 管理：跟随不开"新页面"的窗口 | `manager/tools.go` | `TestTheWindowIsClosedWhateverHappens`、`TestTheWindowOfEveryTool` |
+| M26 | 管理：被拒的动作退回预算 | `manager/tools.go` | `TestARefusedActionIsChargedAndAFailedConfirmationRenewsNothing` |
+| M27 | 管理：动作不限个数 | `manager/tools.go` | `TestAConfirmationCoversAtMost240Bits`、`TestARefusedActionIsChargedAndAFailedConfirmationRenewsNothing`、`TestThirtyPageVisibleActionsAreAllThatOneConfirmationCovers` |
+| M28 | 管理：不限比特 | `manager/tools.go` | `TestAConfirmationCoversAtMost240Bits` |
+| M29 | 管理：跟随只记 1 比特 | `manager/tools.go` | `TestAConfirmationCoversAtMost240Bits` |
+| M30 | 管理：比特向下取整 | `manager/tools.go` | `TestAConfirmationCoversAtMost240Bits` |
+| M31 | 管理：失败的导航也清零预算 | `manager/tools.go` | `TestARefusedActionIsChargedAndAFailedConfirmationRenewsNothing` |
+| M32 | 管理：确认过的导航不清零 | `manager/tools.go` | `TestARefusedActionIsChargedAndAFailedConfirmationRenewsNothing`、`TestThirtyPageVisibleActionsAreAllThatOneConfirmationCovers` |
+| M33 | 管理：调用次数不限 | `manager/manager.go` | `TestASessionHas200CallsAndABudgetThatOnlyGoesDown` |
+| M34 | 管理：设置能把预算调大 | `manager/manager.go` | `TestASessionHas200CallsAndABudgetThatOnlyGoesDown` |
+| M35 | 管理：没人读到的快照也算给模型看过 | `manager/tools.go` | `TestARefIsSentWithTheGenerationTheModelWasShownLast` |
+| M36 | 管理：同时做两个动作 | `manager/manager.go` | `TestOneActionAtATime` |
+| M37 | 管理：回收时结束正在用的会话 | `manager/manager.go` | `TestOneActionAtATime` |
+| M38 | 管理：空闲的会话不结束 | `manager/manager.go` | `TestASessionEndsWhenItIsIdleAndWhenItsHourIsOver`、`TestNavigateOpensANewSessionWhenTheOldOneIsGone` |
+| M39 | 管理：会话活过它的一小时 | `manager/manager.go` | `TestAPanicInTheBackgroundDoesNotEndTheProcess`、`TestASessionEndsWhenItIsIdleAndWhenItsHourIsOver` |
+| M40 | 管理：一个成员的会话不限个数 | `manager/manager.go` | `TestASecondSessionOfAMemberWaitsForTwoMinutesAndThenReplacesTheFirst`、`TestOneActionAtATime`、`TestThePodsAreNotAskedForACallThatIsRefusedAnyway` |
+| M41 | 管理：正在用的会话也换掉 | `manager/manager.go` | `TestASecondSessionOfAMemberWaitsForTwoMinutesAndThenReplacesTheFirst`、`TestThePodsAreNotAskedForACallThatIsRefusedAnyway` |
+| M42 | 管理：被换掉的会话不结束 | `manager/tools.go` | `TestASecondSessionOfAMemberWaitsForTwoMinutesAndThenReplacesTheFirst`、`TestASlowEndOfAReplacedSessionDoesNotTurnTheNewOneAway` |
+| M43 | 管理：先让 Pod 关闭，再注销代理的登记 | `manager/manager.go` | `TestAMistakeInAToolEndsThatSessionAndNothingElse`、`TestAPanicWhileTheWindowIsOpenClosesIt`、`TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestARefIsSentWithTheGenerationTheModelWasShownLast` 等 13 个 |
+| M44 | 管理：没打开的会话留着 | `manager/tools.go` | `TestAPageOutsideTheConfirmedSiteIsAPodThatWasTakenOver`、`TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestARefIsSentWithTheGenerationTheModelWasShownLast`、`TestEveryFailureAfterTheClaimEndsTheSessionInOrder` 等 7 个 |
+| M45 | 管理：成员每天的会话数不限 | `manager/manager.go` | `TestThePodsAreNotAskedForACallThatIsRefusedAnyway`、`TestTheQuotasOfADayAndItsEndAtMidnightUTC` |
+| M46 | 管理：租户每天的会话数不限 | `manager/manager.go` | `TestTheQuotasOfADayAndItsEndAtMidnightUTC` |
+| M47 | 管理：租户每天的字节不限 | `manager/manager.go` | `TestTheQuotasOfADayAndItsEndAtMidnightUTC` |
+| M48 | 管理：一天不会过去 | `manager/manager.go` | `TestTheQuotasOfADayAndItsEndAtMidnightUTC` |
+| M49 | 管理：代理说不出的用量算 0 | `manager/manager.go` | `TestASessionThatCannotBeEndedInOrderCountsAsTheMostAndIsStillGivenBack`、`TestASessionWhoseUseTheProxyCannotSayCountsAsTheMostItCanBe` |
+| M50 | 管理：没有 Pod 接的也算一个会话 | `manager/tools.go` | `TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim`、`TestNothingNewBeginsWhenTheCallerHasGone` |
+| M51 | 管理：一个租户可以占满全部 Pod | `manager/manager.go` | `TestATenantHasOnePodLessThanThereAre` |
+| M52 | 管理：租户的禁止名单在这里不查 | `manager/manager.go` | `TestAnHostTheTenantDeniesIsRefusedBeforeAnything`、`TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M53 | 管理：租户的禁止名单不交给代理 | `manager/manager.go` | `TestOpenRegistersClaimsAndOpensTheWindowInThisOrder` |
+| M54 | 管理：同一个站两次加载之间不等 | `manager/manager.go` | `TestAConfirmationCoversAtMost240Bits`、`TestARefusedActionIsChargedAndAFailedConfirmationRenewsNothing`、`TestASiteIsVisitedAtMostEveryTwoSecondsByATenant`、`TestEveryFailureAfterTheClaimEndsTheSessionInOrder` 等 8 个 |
+| M55 | 管理：站点间隔全平台共用 | `manager/manager.go` | `TestASiteIsVisitedAtMostEveryTwoSecondsByATenant`、`TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M56 | 管理：后来的不排在后面 | `manager/manager.go` | `TestASiteIsVisitedAtMostEveryTwoSecondsByATenant` |
+| M57 | 管理：Pod 的应答多长都读 | `manager/wire.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid`、`TestWithoutAFreshPodThereIsNoRoom` |
+| M58 | 管理：Pod 不答就一直等 | `manager/wire.go` | 测试进程到 40 秒被停掉，没有 `--- FAIL` 行（一个调用一直不返回） |
+| M59 | 管理：Pod 应答里不认识的字段忽略 | `manager/wire.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid` |
+| M60 | 管理：跟着 Pod 的重定向走 | `manager/wire.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid`、`TestWithoutAFreshPodThereIsNoRoom` |
+| M61 | 管理：不认识的原因码照传 | `manager/wire.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid` |
+| M62 | 管理：原因码与 HTTP 状态对不上也收 | `manager/wire.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid` |
+| M63 | 管理：Pod 给的页面不核对 | `manager/manager.go` | `TestALinkIsShownWithItsAddress`、`TestAPageOutsideTheConfirmedSiteIsAPodThatWasTakenOver`、`TestASiteIsVisitedAtMostEveryTwoSecondsByATenant`、`TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` 等 9 个 |
+| M64 | 管理：Pod 给的编号不核对 | `manager/manager.go` | `TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid` |
+| M65 | 管理：`off_site` 的主机名照抄 | `manager/codes.go` | `TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M66 | 管理：`bad_address` 的另一种写法照抄 | `manager/wire.go` | `TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M67 | 管理：另一种写法可以是别的主机 | `manager/wire.go` | `TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M68 | 管理：消息签 60 秒 | `manager/wire.go` | `TestOpenRegistersClaimsAndOpensTheWindowInThisOrder` |
+| M69 | 管理：Pod 知道模型拿到的会话标识 | `manager/manager.go` | `TestOpenRegistersClaimsAndOpensTheWindowInThisOrder` |
+| M70 | 管理：代理的登记号就是模型拿到的会话标识 | `manager/manager.go` | `TestOpenRegistersClaimsAndOpensTheWindowInThisOrder` |
+| M71 | 管理：日志里的会话就是标识本身 | `manager/manager.go` | `TestOpenRegistersClaimsAndOpensTheWindowInThisOrder`、`TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M72 | 管理：哈希把几段连在一起算 | `manager/manager.go` | `TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M73 | 管理：panic 不接住 | `manager/manager.go` | `TestAMistakeInAToolEndsThatSessionAndNothingElse`；进程以 panic 退出，后面的测试没有跑 |
+| M74 | 管理：panic 之后会话照旧 | `manager/tools.go` | `TestAMistakeInAToolEndsThatSessionAndNothingElse`、`TestAPanicWhileTheWindowIsOpenClosesIt` |
+| M75 | 管理：panic 带的字写进日志 | `manager/manager.go` | `TestAMistakeInAToolEndsThatSessionAndNothingElse` |
+| M76 | 管理：页面的双引号留着 | `manager/text.go` | `TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestWhatAPageSaysStaysReadable` |
+| M77 | 管理：页面的方括号留着 | `manager/text.go` | `TestANameOfAMegabyteIsCutAndAddressesAreShownWhole`、`TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestWhatAPageSaysStaysReadable` |
+| M78 | 管理：字符引用（`&#91;`）留着 | `manager/text.go` | `TestNothingAPageWritesCanBeTakenForTheManagersWords` |
+| M79 | 管理：页面的换行留着 | `manager/text.go` | `TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestWhatAPageSaysStaysReadable` |
+| M80 | 管理：不可见字符留着 | `manager/text.go` | `TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestWhatAPageSaysStaysReadable` |
+| M81 | 管理：页面的字符串不限长 | `manager/text.go` | `TestANameOfAMegabyteIsCutAndAddressesAreShownWhole`、`TestWhatAPageSaysStaysReadable` |
+| M82 | 管理：一段的编号不限个数 | `manager/text.go` | `TestAPartHasAtMost200RefsAnd15KiB`、`TestTheLaterPartsAreOfTheReadingThatPartOneBegan` |
+| M83 | 管理：一段的大小不限 | `manager/text.go` | `TestAPartHasAtMost200RefsAnd15KiB` |
+| M84 | 管理：主机名不像主机名也照抄（框架、链接、停下的导航、`off_site`） | `manager/text.go` | `TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M85 | 管理：输入框的种类照抄 | `manager/text.go` | `TestNothingAPageWritesCanBeTakenForTheManagersWords` |
+| M86 | 管理：停下的原因码照抄 | `manager/text.go` | `TestNothingAPageWritesCanBeTakenForTheManagersWords` |
+| M87 | 管理：地址里的方括号留着 | `manager/text.go` | `TestALinkIsShownWithItsAddress`、`TestANameOfAMegabyteIsCutAndAddressesAreShownWhole`、`TestTheFormOfAnAddressIsJudgedBeforeASessionIsSpentOnIt`、`TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M88 | 管理：正文里读起来像编号的留着 | `manager/text.go` | `TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestAnExtractIsReadInPartsAsWebFetch`、`TestTheTextOfAnExtractKeepsItsLinesAndHasNoRefsOfOurs` |
+| M89 | 管理：正文里的不可见字符留着 | `manager/text.go` | `TestTheTextOfAnExtractKeepsItsLinesAndHasNoRefsOfOurs` |
+| M90 | 管理：正文不分段，整篇都给 | `manager/tools.go` | `TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestAnExtractIsReadInPartsAsWebFetch` |
+| M91 | 管理：错误没有 `errorCode` | `manager/codes.go` | `TestAConfirmationCoversAtMost240Bits`、`TestAMistakeInAToolEndsThatSessionAndNothingElse`、`TestAPanicInTheBackgroundDoesNotEndTheProcess`、`TestAPodIsUsedOnceWhateverItSaysAndWhateverBecameOfTheClaim` 等 30 个；进程以 panic 退出，后面的测试没有跑 |
+| M92 | 管理：快照没有 `citations` | `manager/tools.go` | `TestTheOtherResultsCarryAnEmptyListOfCitationsAndTheErrorsACode` |
+| M93 | 管理：审计行带上地址 | `manager/tools.go` | `TestTheAuditHasOneLineForACallAndNamesOnlyTheHost` |
+| M94 | 管理：没人等的新会话留着 | `manager/tools.go` | `TestARefIsSentWithTheGenerationTheModelWasShownLast` |
+| M95 | 管理：会话没了，`browser_navigate` 不新开 | `manager/tools.go` | `TestASessionHas200CallsAndABudgetThatOnlyGoesDown`、`TestASessionIsItsOwnersAndDoesNotExistForAnybodyElse`、`TestNavigateOpensANewSessionWhenTheOldOneIsGone`、`TestTheQuotasOfADayAndItsEndAtMidnightUTC` |
+| M96 | 管理：每一段都重读页面 | `manager/tools.go` | `TestTheLaterPartsAreOfTheReadingThatPartOneBegan` |
+| M97 | 管理：租户文件里不认识的键忽略 | `manager/tenants.go` | `TestTheTenantsFileIsOffByDefaultAndStrict` |
+| M98 | 管理：Pod 自报的名字不查 | `manager/pods.go` | `TestWithoutAFreshPodThereIsNoRoom` |
+| M99 | 管理：之后按名字找 Pod，不按解析出的地址 | `manager/pods.go` | `TestTheStaticListAsksEveryAddress` |
+| M100 | 管理：Pod 的页面可以在没确认过的站上 | `manager/manager.go` | `TestAPageOutsideTheConfirmedSiteIsAPodThatWasTakenOver`、`TestTheConfirmedSiteIsTheLastOneAndAfterAFailureEitherOfTheTwo` |
+| M101 | 管理：正文的引用可以指向没确认过的站 | `manager/tools.go` | `TestAPageOutsideTheConfirmedSiteIsAPodThatWasTakenOver` |
+| M102 | 管理：链接离不离开网站，听 Pod 的 | `manager/tools.go` | `TestWhetherALinkLeavesTheSiteIsJudgedByItsAddress` |
+| M103 | 管理：导航成功之后旧的站还算确认过 | `manager/tools.go` | `TestTheConfirmedSiteIsTheLastOneAndAfterAFailureEitherOfTheTwo` |
+| M104 | 管理：导航失败之后只认新的站 | `manager/tools.go` | `TestTheConfirmedSiteIsTheLastOneAndAfterAFailureEitherOfTheTwo` |
+| M105 | 管理：导航失败之后只认旧的站 | `manager/tools.go` | `TestTheConfirmedSiteIsTheLastOneAndAfterAFailureEitherOfTheTwo` |
+| M106 | 管理：导航失败之后按新的站算间隔 | `manager/tools.go` | `TestTheConfirmedSiteIsTheLastOneAndAfterAFailureEitherOfTheTwo` |
+| M107 | 管理：不用等的时候不看调用者还在不在 | `manager/manager.go` | `TestNothingNewBeginsWhenTheCallerHasGone` |
+| M108 | 管理：每次认领之前不看调用者与时间 | `manager/manager.go` | `TestNothingNewBeginsWhenTheCallerHasGone`、`TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M109 | 管理：哪一步都不看调用者还在不在 | `manager/manager.go` | `TestNothingNewBeginsWhenTheCallerHasGone` |
+| M110 | 管理：时间不够也开窗口 | `manager/manager.go` | `TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M111 | 管理：时间不够也去排队等 | `manager/manager.go` | `TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M112 | 管理：会话没了，时间不够也新开一个 | `manager/tools.go` | `TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M113 | 管理：期限可以短到什么都打不开 | `manager/manager.go` | `TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver` |
+| M114 | 管理：主机名不放在引号里 | `manager/text.go` | `TestASnapshotSaysWhatHappened`、`TestASnapshotSaysWhatThePageIsAndNumbersItsLinks`、`TestNothingAPageWritesCanBeTakenForTheManagersWords`、`TestTheHostAndTheFormAPodNamesAreShownOnlyWhenTheyAreThat` |
+| M115 | 管理：开头不说地址与主机名也是页面选的 | `manager/text.go` | `TestASnapshotSaysWhatThePageIsAndNumbersItsLinks` |
+| M116 | 管理：Pod 自报别的身份也用 | `manager/manager.go` | `TestAPodIsOnlyWhoItsListSaysItIs` |
+| M117 | 管理：同一个身份列两次也用 | `manager/manager.go` | `TestAPodIsOnlyWhoItsListSaysItIs` |
+| M118 | 管理：不用的 Pod 不计数 | `manager/manager.go` | `TestAPodIsOnlyWhoItsListSaysItIs` |
+| M119 | 管理：并排去问 Pod 的 goroutine 里 panic 不接 | `manager/pods.go` | 测试进程以 panic 整个退出，没有 `--- FAIL` 行：这正是它要防的 |
+| M120 | 管理：先问 Pod，再看配额与 `busy` | `manager/tools.go` | `TestThePodsAreNotAskedForACallThatIsRefusedAnyway` |
+| M121 | 管理：注销登记那一步出错，后面的都不做 | `manager/manager.go` | `TestASessionThatCannotBeEndedInOrderCountsAsTheMostAndIsStillGivenBack` |
+| M122 | 管理：代理拒开窗口的任何原因都算会话结束 | `manager/manager.go` | `TestAWrongKeyOfTheProxyIsNotTheEndOfASession` |
+| M123 | 管理：关窗口不用 defer（开着的时候 panic 就不关） | `manager/manager.go` | `TestAPanicWhileTheWindowIsOpenClosesIt` |
+| M124 | 管理：地址的写法怎么写都收 | `confirm/confirm.go` | `TestTheFormOfAnAddressIsJudgedBeforeASessionIsSpentOnIt` |
+| M125 | 管理：发给 Pod 的是原样的地址，不是判过的写法 | `manager/manager.go` | `TestTheFormOfAnAddressIsJudgedBeforeASessionIsSpentOnIt` |
+| M126 | 管理：正文截断了不说下一段从哪儿开始 | `manager/tools.go` | `TestAnExtractIsExactlyOneCitationOfTheSchema`、`TestAnExtractIsReadInPartsAsWebFetch` |
+| M127 | 管理：`offset` 不起作用 | `manager/tools.go` | `TestAnExtractIsReadInPartsAsWebFetch` |
+| M128 | 管理：没签名的调用者写的工具名照样进日志 | `mcp/mcp.go` | `TestACallerWithoutASignatureFillsNeitherTheLogNorTheMemory` |
+| M129 | 管理：断言被拒的原因不截短 | `mcp/mcp.go` | `TestACallerWithoutASignatureFillsNeitherTheLogNorTheMemory` |
+| M130 | 管理：请求读到 1 MiB | `mcp/mcp.go` | `TestACallerWithoutASignatureFillsNeitherTheLogNorTheMemory` |
+| M131 | 管理：运维口在非回环地址上不用声明 | `cmd/idp-browser-sessions/main.go` | `TestTheManagerDoesNotStartOnWrongSettings` |
+| M132 | 管理：密钥文件多大都收 | `cmd/idp-browser-sessions/main.go` | `TestTheManagerDoesNotStartOnWrongSettings` |
+| M133 | 管理：PEM 文件多大都收 | `cmd/idp-browser-sessions/main.go` | `TestTheManagerDoesNotStartOnWrongSettings` |
+| M134 | 管理：地址写的与要打开的不一样也收 | `confirm/confirm.go` | `TestTheFormOfAnAddressIsJudgedBeforeASessionIsSpentOnIt`、`TestWhatIsOpenedIsWhatTheMemberRead` |
+| M135 | 管理：路径让 `net/url` 解码再编码（`%2F` 变斜杠） | `confirm/confirm.go` | `TestTheFormOfAnAddressIsJudgedBeforeASessionIsSpentOnIt`、`TestWhatIsOpenedIsWhatTheMemberRead` |
+| M136 | 管理：地址的长度不按写出去的样子算 | `confirm/confirm.go` | `TestAnAddressIsAsLongAsItWillBeWritten` |
+| M137 | 管理：先结束被换掉的会话，再认领 | `manager/tools.go` | `TestASlowEndOfAReplacedSessionDoesNotTurnTheNewOneAway` |
+| M138 | 管理：期限的下限不算问身份的时间 | `manager/manager.go` | `TestNothingNewBeginsWhenTheTimeOfTheCallIsNearlyOver`、`TestTheManagerDoesNotStartOnWrongSettings` |
+| M139 | 管理：停服务时不等旁边在结束的会话 | `manager/manager.go` | `TestASlowEndOfAReplacedSessionDoesNotTurnTheNewOneAway` |
 
 W 开头的各行在源码的一份拷贝上做（一次改一处，跑完从原件拷回、`cmp` 核对）。W1 到 W77 都在第一次复核修改之后的代码上重做过；W59、W65、W69、W70、W78 到 W81 在第二次修改之后。复核提的几条（W62、W63、W65、W67 到 W69、W71、W78 到 W80）另有一份证据：新测试先对着修改之前的代码跑，红的。敌意页面另对着一个"天真的 Pod"跑过一遍（第一轮的代码）——把其中 19 处控制一起去掉——20 个测试红，`evil.test` 在源站那一头收到了弹窗、脚本、`<meta refresh>`、表单与重定向的请求。**W26 没有测试红**：把 Runtime 域打开，页面没有察觉（以前能用 `console` 预览错误对象时读 `stack` 来察觉，这一版 V8 不读了）；它仍然不开，因为用不着。
+
+M 开头的各行（L2-3a）同样在一份拷贝上做，一次改一处，跑整个包（多数是 `internal/manager`；M1、M2、M128 到 M130 是 `internal/mcp`，M131 到 M133 是二进制的启动），从原件拷回、`cmp` 核对；M1 到 M133 在复核修改之后的代码上做，都红；最后一轮又加 M134 到 M139，并重做了改到同一处的 M40 到 M42、M44、M50、M51、M113、M124、M125、W16，都红。M100 起是复核提的：它们的测试先对着修改之前的代码跑，都红（其中一个让测试进程整个退出）；M114、M115 除外，那是措辞，测试跟着一起改的。最后一轮有一条照复核的说法没有重现：页面用一千个 `|` 把自己的地址变长三倍——这一版 Chromium 在路径里自己就把它们编码了（实测：`net/url` 不认的字符它一个也不留），所以 Pod 量到的已经是最后的长度，浏览器测试在改之前也是绿的；规则照加，不靠浏览器。**先红**：快照的文字先有一个照抄的写法，8 个测试全红；管理服务的工具先什么都不做，36 个测试红；重放表的测试先对着 idp-web 的原样跑，红。假 Pod 用真的验签器查每一条消息，代理的管理口是真的，前面加一扇记次序的门。M9、M20、M27、M77 另在真 Chromium 上去掉过一次（`TestManager…`，管理服务、会话 Pod、代理都是真的），各红一个测试。单元测试的假服务在内存里，不占端口：一个请求一条连接，跑一遍曾留下三千多个 TIME_WAIT，本机只有四千个临时端口。
 
 没有对应测试的控制（诚实地列出）：`--host-resolver-rules`（浏览器不解析名字）去掉后没有测试失败，因为有 HTTP 代理时浏览器本来就不解析目的地的名字，它是第二层；`Fetch` 域的请求数和文档 scheme 检查只在 B10、B12 的范围内被测；Chromium 沙箱本身（本机测试里开着）和 gVisor/Kata 下的运行没有测试能去掉再验证；NetworkPolicy 的实际执行要 CNI（平台的 kind）。
 
@@ -257,7 +405,17 @@ W 开头的各行在源码的一份拷贝上做（一次改一处，跑完从原
 - 注入集（E3 方法）、真实页面集（E4）上的提取质量：计划第 3 节的验收，要 idp-web 一侧接通后做。
 - 在真实集群（kind 加 Calico 加 gVisor）上验证 NetworkPolicy 与 RuntimeClass：这里只有清单与代码的一致性测试（`tests/deploy`）；Chromium 在 gVisor 下的运行（`IDP_BROWSER_TEST_NO_SANDBOX=gvisor` 加 `--runtime=runsc`）没有在本机跑过，本机 Docker 没有 runsc 运行时。
 - 横向扩展代理（D5 的亲和性限制）。会话把这个限制加重了：会话的登记也在代理的内存里，代理仍是一个副本，它重启，所有浏览会话一起断，登记与用量都没了，管理服务要从头登记。
-- **还没有人用会话**：代理会了（D15 到 D19），会话 Pod 会了（D20 到 D26），会话管理服务和它的清单（第二把密钥的 Secret、网络策略、RBAC）是 L2-3。在那之前没有一个部署配了会话的密钥，会话的每个调用都答 401，也没有一个部署起会话 Pod。
+- **还没有部署用会话**：代理（D15 到 D19）、会话 Pod（D20 到 D26）、管理服务（D27 到 D33）都有了，在一个进程里对着真 Chromium 连起来测过（`tests/browser/manager_test.go`）。没有的，是 L2-3b：在 Kubernetes 上找 Pod 与删 Pod（`Pods` 的第二个实现，启动时第一次列出的全删、一直起不来的也删）、RBAC、`idp-browser-sessions` 命名空间、网络策略、配额、告警规则、管理服务的镜像（`deploy/build.sh` 还不做它；它不需要 Chromium）。compose、网关的登记、确认卡片是 L2-4b。
+- **会话管理服务照实说的限制**：
+  - **compose 只给一个可信的人用**：静态名单里 Pod 的身份是它自报的。被攻破的 Pod 不必退出，可以换一个身份再说自己 `fresh`，被交给任何租户的下一个成员——在那里，一个 Pod 管不住在一个会话里。Kubernetes 上身份来自接口服务器，Pod 每次都被删掉，没有这个问题（L2-3b）。
+  - `browser_extract` 每次重读页面：两段之间页面变了，两段就对不上。Pod 自己在 192 KiB 处截断的，这里说不出来（idp-web 的结构里没有这一项），写在工具说明里。
+  - 网关若正好在答复写出去的那一刻放弃，管理服务以为模型看到了新的编号，其实没有：模型手里旧的 `e5` 这时可能指另一个链接。跟随仍然出不了确认过的网站（Pod 守着），所以最坏是在站内走错一页。
+  - 因为时间不够而答 `busy` 的动作，预算照扣：记账在前，宁可多扣。
+  - 路径里的 `..`（写成 `%2e%2e` 也一样）由浏览器按标准合并：成员确认 `/a/../b`，打开的是 `/b`。主机不变，成员也看得见，不拦。
+  - 租户每天的字节数在开会话时查，进行中的会话可以超过它：至多超出同时在开的会话各 300 MiB。
+  - 结束的会话由代理记十分钟；会话空闲也是十分钟才收，所以自己先到上限的会话可能来不及取回用量，按 300 MiB 算（D33）。
+  - 第二个管理服务只有在 Pod 答 `already_claimed` 时才看得出来。
+  - 用过的 Pod 的身份一直记着（每个会话一条），不清。
 - **会话 Pod 照实说的限制**：
   - 页面能预取它自己来源的地址（D23）：那是页面自己的请求，和它 `fetch()` 一样，但 robots.txt 管不到它。
   - 读页面要用页面的主线程（无障碍树也一样）：页面若一直量自己的定时器，能看出"刚才忙了几十毫秒"，看不出是什么。

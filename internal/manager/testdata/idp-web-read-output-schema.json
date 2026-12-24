@@ -1,0 +1,130 @@
+{
+ "additionalProperties": false,
+ "properties": {
+  "citations": {
+   "description": "One entry: the source and the part of it that was read.",
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "end": {
+      "description": "The byte offset where text ends.",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "fetchedAt": {
+      "description": "When the page was read (RFC 3339, UTC).",
+      "type": "string"
+     },
+     "finalUrl": {
+      "description": "Where the read ended when a redirect took it elsewhere; absent otherwise.",
+      "type": "string"
+     },
+     "n": {
+      "description": "The number of the source for this caller; the same as in the search result of the address.",
+      "minimum": 1,
+      "type": "integer"
+     },
+     "nextOffset": {
+      "description": "The offset to pass for the rest of the page; absent when text reaches the end.",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "notice": {
+      "description": "Why text is empty: no_text, the page has no text; offset_past_end, the offset is at or past the end of the page text. Absent when text is not empty.",
+      "enum": [
+       "no_text",
+       "offset_past_end"
+      ],
+      "type": "string"
+     },
+     "pdf": {
+      "additionalProperties": false,
+      "description": "Present for a PDF only.",
+      "properties": {
+       "cut": {
+        "description": "True when only the first pagesRead pages are read.",
+        "type": "boolean"
+       },
+       "pages": {
+        "description": "The pages of the document.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "pagesRead": {
+        "description": "How many of them the text holds (the first ones).",
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "pages",
+       "pagesRead",
+       "cut"
+      ],
+      "type": "object"
+     },
+     "ref": {
+      "description": "The ref given to web_fetch for this address; absent for web_open_url.",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+     },
+     "rendered": {
+      "description": "True when the text is that of the page after a browser ran its script; absent otherwise.",
+      "type": "boolean"
+     },
+     "sha256": {
+      "description": "The SHA-256 of text, in hexadecimal.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+     },
+     "start": {
+      "description": "The byte offset of text in the page text.",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "text": {
+      "description": "This part of the page text, exactly as the text content carries it after its first line; untrusted web text; empty when notice is set.",
+      "type": "string"
+     },
+     "title": {
+      "description": "The title of the page (the address when it has none).",
+      "type": "string"
+     },
+     "total": {
+      "description": "The length of the page text in bytes.",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "truncated": {
+      "description": "True when there is a rest of the page after text (nextOffset is set).",
+      "type": "boolean"
+     },
+     "url": {
+      "description": "The address that was asked for.",
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "n",
+     "title",
+     "url",
+     "fetchedAt",
+     "sha256",
+     "text",
+     "start",
+     "end",
+     "total",
+     "truncated"
+    ],
+    "type": "object"
+   },
+   "type": "array"
+  }
+ },
+ "required": [
+  "citations"
+ ],
+ "type": "object"
+}

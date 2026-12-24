@@ -59,7 +59,8 @@ type srig struct {
 	token  string
 	px     string // the proxy's address
 	limits wire.Claim
-	hold   bool // the window stays open between the actions
+	hold   bool       // the window stays open between the actions
+	live   func() int // sessions registered at the proxy, the harness's own among them
 
 	mu   sync.Mutex
 	hits []string // "GET host/path?query", as they came
@@ -123,6 +124,7 @@ func newSession(t *testing.T, o sopts) *srig {
 	origins["127.0.0.1:"+r.http] = true
 
 	sessions := &proxy.Sessions{Audit: r.audit}
+	r.live = sessions.Live
 	px := &proxy.Proxy{Audit: r.audit, TestOrigins: origins, Resolver: names, Sessions: sessions}
 	pxs := httptest.NewServer(px)
 	t.Cleanup(pxs.Close)

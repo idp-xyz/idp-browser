@@ -80,6 +80,40 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 代理的地址、凭据、寿命、空闲、每个动作的时间随认领来，不是设置。退出码：0 会话结束了（不管为什么），1 起不来（目录不空、Chromium 起不来），2 设置不对。没有指标，也没有运维口：探活用 `GET /v1/identity`。
 
+会话管理服务（`cmd/idp-browser-sessions/main.go`，ADR D27 到 D33；**现在没有部署用它**，也还没有镜像）：网关后面的 MCP 服务，`POST /mcp`。**只能有一个**：会话表、配额、用过的 Pod 都在它的内存里，它重启，所有会话结束、当天的配额清零。停的时候先等进行中的调用（至多 20 秒），再逐个结束会话（告诉代理与 Pod），所以停止的宽限要给 40 秒。工具与原因码见 README"The tools of the session manager"。下表的名字都以 `IDP_BROWSER_SESSIONS_` 开头，最后一行除外：
+
+| 设置 | 缺省 | 说明 |
+|---|---|---|
+| `LISTEN` / `METRICS` | `127.0.0.1:8592` / `127.0.0.1:9592` | MCP 的地址；`/healthz` `/readyz` `/metrics` 的地址。两个都是：非回环地址要 `IDP_BROWSER_PRIVATE_NETWORK=true`（运维声明：网络策略限定了谁到得了） |
+| `CALLER_KEYS_FILE`、`CALLER_AUDIENCE` | 必填 | 网关调用者断言的公钥（P-256 PEM，可多把）；受众，与网关里登记这个目标的地址逐字相同，例如 `http://browser-sessions:8592/mcp`。没有"不验"的模式 |
+| `SIGNING_KEY_FILE` | 必填 | 给会话 Pod 签消息的**私钥**（PEM，PKCS#8，Ed25519）；Pod 拿公钥（`IDP_BROWSER_SESSION_MANAGER_KEY_FILE`） |
+| `PODS` | 必填 | 会话 Pod 的 `host:port`，逗号分隔（compose）。一个名字解析出几个地址就是几个 Pod；同一个 Pod 列两次（服务名与容器名都写），两个都不用 |
+| `PROXY` | 必填 | 代理的 `host:port`，**会话 Pod 到得了的那个**（3128） |
+| `PROXY_ADMIN`、`PROXY_ADMIN_KEY_FILE` | 必填 | 代理管理口的 URL（3129，本服务到得了的）；**会话**的管理密钥，与代理的 `_PROXY_SESSION_ADMIN_KEY_FILE` 相同，别的谁都不给 |
+| `TAG_KEY_FILE` | 必填 | 日志里代替会话、租户、成员的哈希用的密钥，至少 32 字节（`openssl rand -hex 32`）。换了它，前后的日志对不上。两个密钥文件都要 32 字节到 4 KiB，PEM 文件至多 64 KiB，超出就不启动；文件权限不查（别的二进制也不查），由挂载的人管：Secret 用 `defaultMode: 0440` |
+| `TENANTS_FILE` | 无 | 租户文件，见下。没有它，谁都不能用（启动时有一行警告） |
+| `LIFE_S`、`IDLE_S` | 3600、600 | 会话的寿命（至多 3600）、空闲多久就结束（至多 3600） |
+| `ACTIONS`、`BITS` | 30、240 | 成员一次确认管多少个页面看得见的动作、合计多少比特。**只能调小**：这是负责人接受的数 |
+| `CALLS` | 200 | 一个会话至多多少次工具调用 |
+| `CALL_S` | 50 | 一次调用开始多少秒之后不再开始新的一步（48 到 600；48 是问过各个 Pod、认领一个、再打开一个地址要的：身份 2 × 1.5，认领 9，动作 36）。网关与 idp-host 都等 60 秒，要调就一起调。已经开始的总是做完、收拾好，所以最坏的一次会再多十几秒 |
+| `IDP_BROWSER_PORTS`、`IDP_BROWSER_TEST_ORIGINS` | 同渲染器 | 端口列表要与代理、会话 Pod 的相同 |
+
+**租户文件**（YAML，启动时读一次；不认识的键是错误，退出码 2；形状同 idp-web 的）。租户有自己的一条就只看那一条，不从 `default` 继承；缺省值就是下面写的数：
+
+```yaml
+default: {enabled: false}
+tenants:
+  acme:
+    enabled: true
+    denyHosts: ["intranet.example.com", "*.intranet.example.com"]   # 写法同代理的 _SESSION_DENY_HOSTS：准确的名字，或 *.后缀（不含它自己）
+    memberConcurrentSessions: 1      # 一个成员同时
+    memberDailySessions: 20          # 一个成员每天（UTC）
+    concurrentSessions: 1            # 租户同时；不写：会话 Pod 的个数减 1，至少 1
+    dailySessions: 100               # 租户每天
+    dailyBytes: 2147483648           # 租户每天，进出合计，会话结束时才计
+    siteIntervalMs: 2000             # 对同一个网站两次加载之间至少隔多久，至多 10000；不够就等
+```
+
 ## 4. Chromium 镜像
 
 - **用的是什么**：chromedp 的 `headless-shell`（Docker Hub `chromedp/headless-shell`，基于 Debian trixie-slim），Chromium **159.0.8154.13**，多平台索引的摘要 `sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9`（`deploy/Dockerfile` 里的 `CHROMIUM_IMAGE`）。许可：Chromium 与其第三方组件各自的许可（BSD-3-Clause 为主），驱动库 chromedp 与 cdproto 是 MIT。
@@ -113,6 +147,8 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 - renderer：JSON 日志，每个渲染一行 `render`（状态、请求数、拒绝数、字节、毫秒，**没有 URL**）；失败一行 `render refused or failed`（原因码与消息）。`caller assertion refused` 是被拒的请求，原因在 `why`，调用者看到的只有 401。
 - proxy：每个请求一行 `egress`：`render`（渲染 id）、`host`、`port`、`decision`（`allow`/`deny`）、`reason`、`bytes`、`ms`。**没有路径、查询串、请求体**（代码里没有这样的字段）。`reason`：`ok`，或 `no_credential` `unknown_render` `bad_token` `expired`（没有活的凭据，渲染 id 为空）、`port`、`bad_host`、`not_public`（地址不是公网）、`unresolved`、`limit_requests` `limit_bytes` `limit_response`、`deadline`、`upstream`。
 - proxy，浏览会话的行：同样的字段（`render` 是会话登记的 id），多 `session` 与 `tenant`（管理服务给的哈希）。多出的 `reason`：`window_closed`、`denied_host`、`limit_page_requests` `limit_page_bytes`（这一页不再有请求，会话还在）、`limit_session_requests` `limit_session_bytes`（会话结束了）、`limit_connections`（这个会话满 32 条）、`limit_all_connections`（全部会话满了）。带 `count` 的行是**汇总**：这么多个请求因为这个原因被拒，没有各自的行，主机为空；`window_closed` 的拒绝只有汇总，在下一次开窗口或会话结束时写。放行过、后来被窗口切断的隧道是 `decision: allow`、`reason: window_closed`，正常。
+- 会话管理服务：每次工具调用一行 `audit`：`tool`、`decision`（`allowed`、`refused` 是规则说不、`failed` 是没做成）、`reason`（`ok` 或原因码）、`ms`、`tenant`、`caller`（租户与成员的带密钥哈希）、`session`（会话标识的哈希，**与代理 `egress` 行里的 `session` 相同**）、`host`（只有主机名）。**没有**地址、路径、查询、编号、页面上的字、会话标识、成员。会话结束一行 `session ended`：`why`（`closed`、`idle`、`life`、`calls`、`replaced`、`not_opened`、`stopped`、`panic` 或原因码）、`calls`、`seconds`、`bytes`。没带有效断言的调用是 `caller assertion refused`，对方看到 403。
+- 会话管理服务的 `/metrics`，都以 `idp_browser_sessions_` 开头：`calls_total{tool,outcome}`、`refused_total{reason}`（没做成的也在里面）、`live`、`pods{state}`（`fresh`、`claimed`、`ended`、`silent`：不答话；`stranger`：自报的身份与名单上的不同；`twice`：一个身份列了两次；每 15 秒看一次）、`pods_refused_total{reason}`（后两种，每看一次计一次）、`claims_total{outcome}`（`ok`、`failed`、`already_claimed`）、`already_claimed_total`、`windows_opened_total`、`budget_refused_total`、`ended_total{why}`、`panics_total`。告警建议：`already_claimed_total`、`pods_refused_total` 有增加（有第二个管理服务，或 Pod 在说谎）、`pods{state="silent"}` 一直不为 0、`panics_total` 有增加、`refused_total{reason="unavailable"}`。
 - `/metrics`：renderer 的 `idp_browser_renders_total{outcome=...}`（`ok` 或原因码）、`_renders_active`、`_processes`、`_process_starts_total`、`_process_recycles_total`；proxy 的 `idp_browser_proxy_requests_total{decision}`、`_live_renders`，会话的 `_live_sessions`、`_session_windows_opened_total`、`_session_refused_while_closed_total`、`_session_ceilings_total{limit}`（`requests`、`bytes`；没有会话时都是 0）。告警建议：`render_failed` 占比、`not_public` 拒绝突增（页面在探测内网）、`render_busy`、进程换新速度。
 
 ## 7. 故障排查
@@ -150,6 +186,20 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 | `session_ended`，`ended: browser_failed` | 浏览器、页面的进程或标签页没了 |
 | 应答里有 `requestsRefused` | 页面要的请求超过 300 个，多的没有发 |
 | `load_failed`，`detail: ERR_TUNNEL_CONNECTION_FAILED` | 代理没给隧道：窗口关着、预算用完或源站没应答，看代理的审计 |
+
+会话管理服务（看 `audit` 行的 `reason`，与它前面那行 `a call failed` 的 `why`）：
+
+| 现象 | 原因与办法 |
+|---|---|
+| 每次调用都是 403，日志 `caller assertion refused` | 看 `reason`：密钥不是网关的、受众与登记的地址不是逐字相同、两边的钟差太多、同一个断言来了两次 |
+| `tenant_disabled` | 租户文件里没有打开它；改了文件要重启（所有会话结束，配额清零） |
+| 一直是 `capacity` | 看 `why`。`the tenant has as many sessions as it may`：租户同时的会话满了。`no fresh pod`：看 `pods{state}`，没有 `fresh` 的就看会话 Pod 的日志（退出码 1：目录不空），有 `fresh` 的就是那个 Pod 的身份已经用过，它没有重启。`no pod took the claim`：看前面的 `a session pod was not claimed`。`too little is left of the time of the call`：Pod 或代理答得太慢，看 `ms` |
+| `already_claimed_total` 有增加 | 有第二个管理服务在用同一批 Pod：只留一个 |
+| `unavailable` | 代理的管理口不通，或会话的管理密钥两边不同：`why` 里有代理的答复，`unauthorized` 是密钥（这样的不会当成会话结束，`browser_navigate` 也不会因此新开一个） |
+| `pod_failed` | Pod 没有按时答、答的不对：`why` 说是哪一条消息、怎么不对；再看那个 Pod 的日志。`a page with an address outside the confirmed site`：Pod 说它在成员没确认过的网站上，当成被攻破了处理 |
+| 会话无故 `session_ended`，`why` 是 `no window: no_such_session` | 代理重启过，会话的登记都没了 |
+| 会话无故 `session_ended`，`why` 是 `no window: limit_session_bytes` 等 | 这个会话的总量用完了（300 MiB、5,000 条） |
+| `quota_exceeded`，而成员说没用几次 | 打不开的地址也算一个会话；每个会话开着 300 MiB 上限，代理说不出用量的按上限算（日志 `the proxy does not say what a session used`） |
 
 ### 7.1 用真实网页冒烟：`make smoke-real`
 
