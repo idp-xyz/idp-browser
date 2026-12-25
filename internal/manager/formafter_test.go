@@ -161,6 +161,41 @@ func TestTheBrowserThatWasJustGivenAFormIsNotTakenElsewhere(t *testing.T) {
 	}
 }
 
+// Between the look at the session that has to go and the opening of the other one, another call may have taken it. A session in use does not go, and one
+// beside it would be counted nowhere.
+func TestASessionInUseIsNotReplacedAndNoneIsOpenedBesideIt(t *testing.T) {
+	r, s, arguments := ready(t, anInquiry())
+	r.submit(arguments)
+	r.did()
+	mine := r.m.sessions[s]
+	to, err := r.m.destination(beta, mine.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.m.wrote(mine.owner, s, to.site) != mine {
+		t.Fatal("it is not to be replaced")
+	}
+	mine.busy = true
+	open := func() error {
+		_, err := r.m.open(call{t.Context(), r.now().Add(time.Minute)}, mine.owner, mine.policy, to, &audit{}, mine)
+		return err
+	}
+	if err := open(); err == nil || asFailure(err).code != cBusy {
+		t.Errorf("%v", err)
+	}
+	r.expect("no pod is spent")
+	if n := r.m.usage(r.now()).member[mine.owner]; n != 1 {
+		t.Errorf("%d sessions are counted", n)
+	}
+	r.live(1)
+	mine.busy = false
+	if err := open(); err != nil {
+		t.Errorf("%v", err)
+	}
+	r.m.beside.Wait()
+	r.live(1)
+}
+
 // After a search the results are there to be followed, and a model that has read otherwise would not.
 func TestOnlyAPostIsSaidToEndTheFollowing(t *testing.T) {
 	r := newRig(t, options{})
