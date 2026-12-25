@@ -5,6 +5,7 @@ package browsertest
 import (
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"idp-browser/internal/manager"
 	"idp-browser/internal/mcp"
 	"idp-browser/internal/mcp/mcptest"
+	"idp-browser/internal/session"
 )
 
 // The tests of the session manager with everything behind it that is real: the MCP endpoint called with assertions a gateway has
@@ -29,12 +31,22 @@ type mrig struct {
 
 func newManaged(t *testing.T, limits manager.Limits) *mrig {
 	t.Helper()
+	return managed(t, limits, "tenants:\n  acme: {enabled: true, siteIntervalMs: 0, denyHosts: [ads.test]}\n")
+}
+
+// managed has these tenants, and more pods besides the harness's.
+func managed(t *testing.T, limits manager.Limits, tenantsFile string, more ...string) *mrig {
+	t.Helper()
 	r := &mrig{srig: newSession(t, sopts{fresh: true}), log: &strings.Builder{}}
-	tenants, err := manager.ParseTenants([]byte("tenants:\n  acme: {enabled: true, siteIntervalMs: 0, denyHosts: [ads.test]}\n"))
+	pods := []string{strings.TrimPrefix(r.podURL, "http://")}
+	for _, id := range more {
+		pods = append(pods, r.another(id))
+	}
+	tenants, err := manager.ParseTenants([]byte(tenantsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.m, err = manager.New(manager.Config{Log: slog.New(slog.NewJSONHandler(r.log, nil)), Tenants: tenants, Pods: &manager.Static{Addrs: []string{strings.TrimPrefix(r.podURL, "http://")}},
+	r.m, err = manager.New(manager.Config{Log: slog.New(slog.NewJSONHandler(r.log, nil)), Tenants: tenants, Pods: &manager.Static{Addrs: pods},
 		Signer: r.signer, ProxyAdmin: r.admin, ProxyAdminKey: []byte(r.key), Proxy: r.px, TagKey: []byte(hexes(32)), Limits: limits, TestOrigins: r.cfg.TestOrigins})
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +62,21 @@ func newManaged(t *testing.T, limits manager.Limits) *mrig {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// another starts one more session pod, behind the same proxy, and returns its address.
+func (r *mrig) another(id string) string {
+	r.t.Helper()
+	cfg, dir := r.cfg, r.t.TempDir()
+	cfg.PodID, cfg.ProfileDir, cfg.WritableDirs = id, dir, []string{dir}
+	pod, err := session.Start(cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { pod.End("test over") })
+	srv := httptest.NewServer(pod)
+	r.t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://")
 }
 
 func (r *mrig) call(member, tool string, args map[string]any) mcptest.Answer {
