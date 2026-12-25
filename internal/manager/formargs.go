@@ -72,6 +72,9 @@ type filled struct {
 	button string
 	values []wire.Value // what is not as the page has it
 	bytes  int          // of the values that are sent for the member
+
+	content string // what stands for what it says (formledger.go)
+	asOf    uint64 // when it was looked up whether the same was sent before
 }
 
 // fill puts the answers into a form, where they are given, and leaves in the other fields what the page has there.

@@ -90,6 +90,7 @@ type session struct {
 	born, used time.Time
 	busy, over bool // over: it is being ended, and nothing is relayed any more
 	calls      int
+	sent       int    // forms
 	pod        Pod    // of its lease, for those who do not own the session
 	lost       string // why it cannot go on with that pod (podGone, Stranger): it ends as soon as nobody uses it
 
@@ -138,7 +139,9 @@ type Manager struct {
 	used     map[string]fate // the pods that were chosen, by identity, for good
 	next     map[place]time.Time
 	today    day
-	beside   sync.WaitGroup // replaced sessions that are being ended; added to under mu, and not once closing is set
+	// submissions is how many forms were sent since the start: a clock that does not stand still and does not go back.
+	submissions uint64
+	beside      sync.WaitGroup // replaced sessions that are being ended; added to under mu, and not once closing is set
 }
 
 // MinCallTime is the least Config.CallTime: all that opening an address can wait for.
@@ -157,11 +160,13 @@ type day struct {
 	date   string
 	member map[owner]int
 	tenant map[string]*tally
+	forms  map[owner]*ledger
 }
 
 type tally struct {
 	sessions int
 	bytes    int64
+	forms    int
 }
 
 // New checks the configuration. Run has to be called too, or nothing ends the sessions that are left alone.
@@ -465,7 +470,7 @@ func (m *Manager) admit(who owner, p Policy, pods []Pod) (*session, error) {
 // usage is the count of the day of now. mu held.
 func (m *Manager) usage(now time.Time) *day {
 	if date := now.UTC().Format(time.DateOnly); m.today.date != date {
-		m.today = day{date: date, member: map[owner]int{}, tenant: map[string]*tally{}}
+		m.today = day{date: date, member: map[owner]int{}, tenant: map[string]*tally{}, forms: map[owner]*ledger{}}
 	}
 	return &m.today
 }
