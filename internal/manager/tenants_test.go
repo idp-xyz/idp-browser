@@ -28,6 +28,10 @@ tenants:
     dailySessions: 5
     dailyBytes: 6000000000
     siteIntervalMs: 0
+    forms: true
+    sessionSubmissions: 7
+    memberDailySubmissions: 8
+    dailySubmissions: 0
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +40,12 @@ tenants:
 		t.Errorf("the defaults of the design: %+v", p)
 	}
 	if p := f.For("all"); p.MemberConcurrent != 2 || p.MemberDaily != 3 || p.Concurrent != 4 || p.Daily != 5 || p.DailyBytes != 6_000_000_000 || p.Interval != 0 || !p.deny.Match("a.example") || !p.deny.Match("x.b.example") || p.deny.Match("b.example") {
+		t.Errorf("%+v", p)
+	}
+	if p := f.For("plain"); p.Forms || p.SessionSubmissions != 10 || p.MemberDailySubmissions != 20 || p.DailySubmissions != 100 {
+		t.Errorf("forms are off, and their quotas those of the design: %+v", p)
+	}
+	if p := f.For("all"); !p.Forms || p.SessionSubmissions != 7 || p.MemberDailySubmissions != 8 || p.DailySubmissions != 0 {
 		t.Errorf("%+v", p)
 	}
 	if f.For("nobody").Enabled || f.Enabled() != 2 {
@@ -62,6 +72,10 @@ tenants:
 		"half a session":      "default: {dailySessions: 1.5}",
 		"less than nothing":   "default: {dailyBytes: -1}",
 		"a word":              "default: {dailySessions: many}",
+		"forms as a word":     "default: {forms: maybe}",
+		"half a form":         "default: {sessionSubmissions: 0.5}",
+		"fewer than no forms": "default: {memberDailySubmissions: -1}",
+		"forms without end":   "default: {dailySubmissions: 1000001}",
 		"no member at all":    "default: {memberConcurrentSessions: 0}",
 		"a wait of a minute":  "default: {siteIntervalMs: 60000}",
 		"a tenant of no name": "tenants: {'': {enabled: true}}",

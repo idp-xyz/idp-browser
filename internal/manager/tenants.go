@@ -28,10 +28,15 @@ type Policy struct {
 	DailyBytes       int64 // what they may load in a UTC day, both directions
 	// Interval is the least time between two loads from one site.
 	Interval time.Duration
+
+	// Forms: its agents may fill in a form and submit it when the member has confirmed that (platform design browser-forms-design.md, F11).
+	Forms                                                        bool
+	SessionSubmissions, MemberDailySubmissions, DailySubmissions int // the last two in a UTC day, of a member and of the tenant
 }
 
 func defaultPolicy() Policy {
-	return Policy{MemberConcurrent: 1, MemberDaily: 20, Concurrent: -1, Daily: 100, DailyBytes: 2 << 30, Interval: 2 * time.Second}
+	return Policy{MemberConcurrent: 1, MemberDaily: 20, Concurrent: -1, Daily: 100, DailyBytes: 2 << 30, Interval: 2 * time.Second,
+		SessionSubmissions: 10, MemberDailySubmissions: 20, DailySubmissions: 100}
 }
 
 // rawPolicy is the file's form of a Policy.
@@ -44,6 +49,11 @@ type rawPolicy struct {
 	Daily            *wholeNumber `yaml:"dailySessions"`
 	DailyBytes       *wholeNumber `yaml:"dailyBytes"`
 	Interval         *wholeNumber `yaml:"siteIntervalMs"`
+
+	Forms                  bool         `yaml:"forms"`
+	SessionSubmissions     *wholeNumber `yaml:"sessionSubmissions"`
+	MemberDailySubmissions *wholeNumber `yaml:"memberDailySubmissions"`
+	DailySubmissions       *wholeNumber `yaml:"dailySubmissions"`
 }
 
 // wholeNumber is a number that must be written as a whole number: yaml.v3 would read 1.5 into an int as 1, and a limit that
@@ -107,7 +117,7 @@ func ParseTenants(b []byte) (*Tenants, error) {
 
 func (r rawPolicy) policy() (Policy, error) {
 	p := defaultPolicy()
-	p.Enabled, p.DenyHosts = r.Enabled, r.DenyHosts
+	p.Enabled, p.DenyHosts, p.Forms = r.Enabled, r.DenyHosts, r.Forms
 	var err error
 	number := func(name string, w *wholeNumber, min, max int64, set func(int64)) {
 		switch {
@@ -125,6 +135,9 @@ func (r rawPolicy) policy() (Policy, error) {
 	number("dailyBytes", r.DailyBytes, 0, 1<<50, func(n int64) { p.DailyBytes = n })
 	// a call waits for the interval, and has a minute in all
 	number("siteIntervalMs", r.Interval, 0, 10_000, func(n int64) { p.Interval = time.Duration(n) * time.Millisecond })
+	number("sessionSubmissions", r.SessionSubmissions, 0, 1000, func(n int64) { p.SessionSubmissions = int(n) })
+	number("memberDailySubmissions", r.MemberDailySubmissions, 0, 1_000_000, func(n int64) { p.MemberDailySubmissions = int(n) })
+	number("dailySubmissions", r.DailySubmissions, 0, 1_000_000, func(n int64) { p.DailySubmissions = int(n) })
 	if err != nil {
 		return p, err
 	}
