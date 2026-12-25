@@ -5,7 +5,8 @@
 //   - there is no server without a verifier, and nothing that reads the caller nobody signed (idp-web's MetaCaller, and Owner, which
 //     makes one string of tenant and subject);
 //   - a request is read up to 64 KiB, not a mebibyte;
-//   - a refused assertion is logged with the name of the tool only if there is such a tool, and with a reason that is cut.
+//   - a refused assertion is logged with the name of the tool only if there is such a tool, and with a reason that is cut;
+//   - a tool can have its arguments as they were written (ArgumentsFrom), where a name that is there twice is still seen.
 //
 // Any other fix in one copy belongs in the other.
 //
@@ -34,9 +35,9 @@ const (
 )
 
 // maxBody is how much of a request is read, and parsed, before anybody knows who sent it. The largest one the gateway can send here
-// is a browser_navigate with an address of 2,048 characters, which JSON writes as at most six each (12 KiB), an assertion of
-// maxAssertion (8 KiB), what else the gateway puts into _meta (the caller unsigned, a trace: less than the assertion), and the
-// envelope: under 32 KiB.
+// is a browser_submit: arguments of 10 KiB as browser_form writes them, in which a JSON that escapes everything outside ASCII needs six bytes for
+// three (20 KiB), an assertion of maxAssertion (8 KiB), what else the gateway puts into _meta (the caller unsigned, a trace: less than the
+// assertion), and the envelope: under 48 KiB. A browser_navigate, with an address of 2,048 characters, stays under 32 KiB.
 const maxBody = 64 << 10
 
 // refusedReason is how much of the reason of a refusal is logged: the header of an assertion is in it before anybody has verified it.
@@ -95,7 +96,10 @@ type Caller struct {
 	Actor   string
 }
 
-type callerKey struct{}
+type (
+	callerKey    struct{}
+	argumentsKey struct{}
+)
 
 // CallerFrom returns the caller of a tool request.
 func CallerFrom(r *http.Request) Caller { return CallerOf(r.Context()) }
@@ -104,6 +108,13 @@ func CallerFrom(r *http.Request) Caller { return CallerOf(r.Context()) }
 func CallerOf(ctx context.Context) Caller {
 	c, _ := ctx.Value(callerKey{}).(Caller)
 	return c
+}
+
+// ArgumentsFrom returns the arguments of a tool request as they were written, or nil when there are none. The map that Call gets has only the last
+// of two with one name.
+func ArgumentsFrom(r *http.Request) json.RawMessage {
+	raw, _ := r.Context().Value(argumentsKey{}).(json.RawMessage)
+	return raw
 }
 
 // Server is the MCP endpoint.
@@ -307,7 +318,8 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id json.RawMessage
 			return
 		}
 	}
-	res := t.Call(r.WithContext(context.WithValue(r.Context(), callerKey{}, c)), args)
+	ctx := context.WithValue(context.WithValue(r.Context(), callerKey{}, c), argumentsKey{}, params["arguments"])
+	res := t.Call(r.WithContext(ctx), args)
 	out := map[string]any{"resultType": "complete", "content": []map[string]any{{"type": "text", "text": res.Text}}}
 	if res.Structured != nil {
 		out["structuredContent"] = res.Structured

@@ -180,6 +180,35 @@ func TestTheMethodHeaderIsRequiredAndMustMatchTheBody(t *testing.T) {
 	}
 }
 
+// The assertion signs the arguments, but of two with one name a map keeps the last. A tool that has to know gets them as they were written.
+func TestAToolCanHaveItsArgumentsAsTheyWereWritten(t *testing.T) {
+	var got json.RawMessage
+	s := newServer(t, []Tool{{Name: "echo", InputSchema: map[string]any{"type": "object"}, Call: func(r *http.Request, _ map[string]json.RawMessage) Result {
+		got = ArgumentsFrom(r)
+		return Result{Text: "x"}
+	}}})
+	for params, want := range map[string]string{`"arguments":{"x":1,"x":2, "y":"\u005b"},`: `{"x":1,"x":2, "y":"\u005b"}`, ``: ``} {
+		if w, m := post(t, s, ok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+withRawArguments(t, `{"name":"echo",`+params+meta+`}`)+`}`); w.Code != 200 || string(got) != want {
+			t.Errorf("%d %v: got %s, want %s", w.Code, m, got, want)
+		}
+	}
+	if ArgumentsFrom(httptest.NewRequest(http.MethodPost, "/", nil)) != nil {
+		t.Error("arguments of a request that has none")
+	}
+}
+
+// withRawArguments is withAssertion without a change to how the arguments are written, which encoding/json would make.
+func withRawArguments(t *testing.T, params string) string {
+	t.Helper()
+	var signed struct {
+		Meta json.RawMessage `json:"_meta"`
+	}
+	if err := json.Unmarshal([]byte(withAssertion(t, params)), &signed); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(params, strings.TrimPrefix(meta, `"_meta":`), string(signed.Meta), 1)
+}
+
 func TestUnknownToolAndBadArguments(t *testing.T) {
 	_, m := post(t, echo(t), ok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+withAssertion(t, `{"name":"nope",`+meta+`}`)+`}`)
 	if m["error"].(map[string]any)["code"] != float64(CodeInvalidParams) {
