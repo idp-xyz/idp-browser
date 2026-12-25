@@ -336,7 +336,7 @@ func TestManagerWithoutTheSwitchThereAreNoForms(t *testing.T) {
 	r := newManaged(t, manager.Limits{})
 	r.html("alpha.test/inquiry", quote)
 	s, text := r.opened(r.s("alpha.test/inquiry"))
-	if strings.Contains(text, "f1") || strings.Contains(text, "form") {
+	if strings.Contains(text, "[f1") || strings.Contains(text, "form") { // with the bracket: the session's own id is hexadecimal and has an "f1" now and then
 		t.Errorf("%s", text)
 	}
 	r.refuses("browser_form", on(s, "form", "f1"), "forms_disabled")
