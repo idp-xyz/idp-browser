@@ -28,8 +28,14 @@ const (
 	partBytes = 15 << 10 // of the whole text of a part: idp-host gives the model 16 KiB of a result
 )
 
-// write makes the text of a page. notes are of this program's own, about the call.
+// write makes the text of a page for a tenant without forms. notes are of this program's own, about the call.
 func write(session string, p *wire.Page, notes ...string) *snapshot {
+	return writing(session, p, false, notes...)
+}
+
+// writing says where the forms of the page are only if forms is set. Without, not a byte of the text comes from there being any: what a model
+// does with the text was evaluated with these words.
+func writing(session string, p *wire.Page, forms bool, notes ...string) *snapshot {
 	at := showAddress(p.URL)
 	if len(at) > 2048 {
 		at = at[:2048] + " (cut)"
@@ -39,11 +45,13 @@ func write(session string, p *wire.Page, notes ...string) *snapshot {
 		first += fmt.Sprintf("HTTP status: %d\n", p.Status)
 	}
 	head := first
-	for _, n := range append(notes, happened(p)...) {
+	for _, n := range append(notes, happened(p, forms)...) {
 		head += "Note: " + n + "\n"
 	}
-	// That a page has forms is for the tools that work with one. Nobody has those yet, and the text says nothing of it.
-	items := slices.DeleteFunc(slices.Clone(p.Items), func(it wire.Item) bool { return it.Role == "form" })
+	items := p.Items
+	if !forms {
+		items = slices.DeleteFunc(slices.Clone(items), func(it wire.Item) bool { return it.Role == "form" })
+	}
 	if len(items) == 0 {
 		head += "(nothing to read on this page)\n"
 	}
@@ -56,13 +64,13 @@ func write(session string, p *wire.Page, notes ...string) *snapshot {
 	var b strings.Builder
 	refs := 0
 	for _, it := range items {
-		l := line(it) + "\n"
-		if b.Len() > 0 && b.Len()+len(l) > room || it.Ref != "" && refs == partRefs {
+		l, ref := line(it)+"\n", it.Ref != "" && it.Role != "form"
+		if b.Len() > 0 && b.Len()+len(l) > room || ref && refs == partRefs {
 			bodies = append(bodies, b.String())
 			b.Reset()
 			refs = 0
 		}
-		if it.Ref != "" {
+		if ref {
 			refs++
 		}
 		b.WriteString(l)
@@ -83,7 +91,7 @@ func write(session string, p *wire.Page, notes ...string) *snapshot {
 }
 
 // happened are the notes about a page, in this program's words: of the pod's, only a number, a host name and a code that is known.
-func happened(p *wire.Page) (out []string) {
+func happened(p *wire.Page, forms bool) (out []string) {
 	if p.Challenge != "" {
 		out = append(out, "this looks like a check against robots or a refusal, not like the page. Do not try to get past it: stop, and tell the member.")
 	}
@@ -107,8 +115,8 @@ func happened(p *wire.Page) (out []string) {
 		out = append(out, fmt.Sprintf("the page asked for more than one page may load; %d requests were refused, and something may be missing.", p.RequestsRefused))
 	}
 	var cut []string
-	for _, c := range []string{"items", "text", "refs", "nodes", "time"} {
-		if slices.Contains(p.Cut, c) {
+	for _, c := range []string{"items", "text", "refs", "nodes", "time", "forms"} {
+		if slices.Contains(p.Cut, c) && (forms || c != "forms") {
 			cut = append(cut, c)
 		}
 	}
@@ -149,6 +157,12 @@ func line(it wire.Item) string {
 			l += " (leaves this website, to " + hostOr(it.Host, "another one") + ")"
 		}
 		return "[" + it.Ref + "] " + l
+	case "form":
+		fields := "fields"
+		if it.Fields == 1 {
+			fields = "field"
+		}
+		return fmt.Sprintf("[%s] form %s (%d %s)", it.Ref, what, it.Fields, fields)
 	case "input":
 		if kindShape.MatchString(it.Kind) {
 			return "input " + it.Kind + " " + what
@@ -218,18 +232,27 @@ func cutTo(s string, max int) string {
 	return s
 }
 
-// refLike is something in brackets that reads as one of our refs: one letter that looks like an e, digits of any script, and
+// likeRefs is something in brackets that reads as one of our numbers: one letter that looks like one of letters, digits of any script, and
 // between them only what is no letter; or a list of those.
-var refLike = func() *regexp.Regexp {
-	const e = `[eEｅＥеЕёЁєЄэεΕϵ℮ℯⅇℰⒺⓔ🄴🅔🅴èéêëēĕėęěẽẹẻÈÉÊËĒĔĖĘĚɛəǝ\x{1D400}-\x{1D7CB}]`
+func likeRefs(letters string) *regexp.Regexp {
 	none := `\n\\` + regexp.QuoteMeta(opening+closing)
-	return regexp.MustCompile(`(?:\\?[` + regexp.QuoteMeta(opening) + `]|` + entities + `)([^\pL\pN` + none + `]*(?:` + e + `[^\pL\pN` + none + `]*\pN[^\pL` + none + `]*)+)(?:\\?[` +
+	return regexp.MustCompile(`(?:\\?[` + regexp.QuoteMeta(opening) + `]|` + entities + `)([^\pL\pN` + none + `]*(?:[` + letters + `\x{1D400}-\x{1D7CB}][^\pL\pN` + none + `]*\pN[^\pL` + none + `]*)+)(?:\\?[` +
 		regexp.QuoteMeta(closing) + `]|` + endities + `)`)
-}()
+}
+
+const (
+	likeE = `eEｅＥеЕёЁєЄэεΕϵ℮ℯⅇℰⒺⓔ🄴🅔🅴èéêëēĕėęěẽẹẻÈÉÊËĒĔĖĘĚɛəǝ`
+	likeF = `fFｆＦƒƑϝϜꜰꬵḟḞℱⒻⓕ🄵🅕🅵ғҒ`
+)
+
+// refLike is the number of a link, refOrFormLike that of a form too, for those who have the tools for one.
+var refLike, refOrFormLike = likeRefs(likeE), likeRefs(likeE + likeF)
 
 // prose is the text of an extract: its lines and tabs stay, the invisible goes, and nothing in it reads as a ref of a snapshot.
 // Every other bracket stays what it was: this is what a page is read for, code and all, and idp-host sees to the numbers in brackets.
-func prose(s string) string {
+func prose(s string) string { return neutral(s, refLike) }
+
+func neutral(s string, like *regexp.Regexp) string {
 	s = strings.Map(func(c rune) rune {
 		switch {
 		case c == '\n' || c == '\t':
@@ -241,7 +264,7 @@ func prose(s string) string {
 		}
 		return c
 	}, strings.ToValidUTF8(s, "\uFFFD"))
-	return refLike.ReplaceAllString(s, "⟦$1⟧")
+	return like.ReplaceAllString(s, "⟦$1⟧")
 }
 
 var hostShape = regexp.MustCompile(`^[a-z0-9_][a-z0-9._:-]{0,252}$`)

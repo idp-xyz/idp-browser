@@ -429,6 +429,15 @@ func (r *rig) says(path string, status int, raw string) {
 	}
 }
 
+// tells makes them answer it with v.
+func (r *rig) tells(path string, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.says(path, 200, string(raw))
+}
+
 func (r *rig) fails(path string, no wire.Problem) {
 	raw, _ := json.Marshal(wire.Failure{Error: no})
 	r.says(path, wire.HTTPStatus(no.Code), string(raw))

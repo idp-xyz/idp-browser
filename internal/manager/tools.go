@@ -210,7 +210,7 @@ func answered(text string) mcp.Result {
 
 // show makes a page the one the model is looking at: its refs are the ones that count from now on.
 func (m *Manager) show(c call, s *session, p *wire.Page, notes ...string) mcp.Result {
-	s.shown = write(s.id, p, notes...)
+	s.shown = writing(s.id, p, s.policy.Forms, notes...)
 	text := s.shown.parts[0]
 	if c.ctx.Err() != nil { // nobody is there to read it: the refs the model has are still those of an earlier page
 		s.shown = nil
@@ -480,7 +480,11 @@ func (m *Manager) extract(c call, who owner, _ Policy, a args, au *audit) (mcp.R
 		if at, err := m.pageAddress(t.URL); err != nil || !slices.Contains(s.sites, confirm.SiteOf(at)) {
 			return mcp.Result{}, &failure{code: cPodFailed, over: true, why: "a text with an address that is none, or outside the confirmed site"}
 		}
-		part, next, total := piece(prose(t.Text), a.offset)
+		text := prose(t.Text)
+		if s.policy.Forms {
+			text = neutral(t.Text, refOrFormLike)
+		}
+		part, next, total := piece(text, a.offset)
 		start := total - len(part)
 		if next >= 0 {
 			start = next - len(part)
