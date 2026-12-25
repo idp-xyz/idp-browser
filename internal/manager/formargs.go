@@ -135,6 +135,9 @@ func fill(session string, f *wire.Form, g goes, b *wire.Button, given map[string
 		if !ok || len(a.Preset) == mostPreset {
 			return nil, no(cFormUnsupported) // each of them says something for the member, so none is left out
 		}
+		if s.Value == nil && s.Sends == nil {
+			s.Value = "" // it is sent all the same, and there is no list of blanks for what nobody sees
+		}
 		a.Preset = append(a.Preset, s)
 	}
 	for _, x := range f.Added {

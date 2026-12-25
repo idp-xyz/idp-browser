@@ -80,6 +80,9 @@ func TestWhatAMemberIsShownOfAForm(t *testing.T) {
 		"a picture without a name":           {make: func(f *wire.Form) { f.Buttons[0].Kind, f.Buttons[0].Name = "image", "" }, want: []string{`"sends":"x=0&y=0"`}},
 		"unseen choices that are not made":   {make: func(f *wire.Form) { f.Unseen[0].Options[0].Chosen = false }, want: []string{"!preset"}},
 		"an unseen choice without a name":    {make: func(f *wire.Form) { f.Unseen[0].Name = "" }, want: []string{"!preset"}},
+		"an unseen choice of nothing at all": {make: func(f *wire.Form) {
+			f.Unseen = []wire.Field{{Kind: "select", Label: "s", Name: "s", Options: []wire.Option{{Chosen: true}}}, {Kind: "radio", Label: "r", Name: "r", Options: []wire.Option{{Chosen: true}}}}
+		}, want: []string{`"preset":[{"label":"s","kind":"choice","value":""},{"label":"r","kind":"choice","value":""}]`}},
 		"hidden, and not what it looks like": {make: func(f *wire.Form) { f.Added[0].Value = "a\nb" }, want: []string{`{"name":"plan","length":3}`}},
 		"hidden and empty":                   {make: func(f *wire.Form) { f.Added[0].Value = "" }, want: []string{`{"name":"plan","value":""}`}},
 		"the charset, which the pod writes":  {make: func(f *wire.Form) { f.Added[0].Name = "_charset_" }, want: []string{`{"name":"_charset_","value":"UTF-8"}`}},

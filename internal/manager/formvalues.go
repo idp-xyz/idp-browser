@@ -1,7 +1,6 @@
 package manager
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -65,8 +64,8 @@ func optionTexts(d wire.Field) []string {
 	return out
 }
 
-// take reads what the model wants in a field. wrong says what is the matter with it: words of this program, and of the page only as quoted has them.
-func take(d wire.Field, raw json.RawMessage) (a answer, wrong string) {
+// take reads what the model wants in a field: v is as strictly gives it. wrong says what is the matter with it: words of this program, and of the page only as quoted has them.
+func take(d wire.Field, v any) (a answer, wrong string) {
 	switch {
 	case d.Name == "":
 		return a, "has no name, so what is in it is not sent to the website: leave it out"
@@ -75,50 +74,66 @@ func take(d wire.Field, raw json.RawMessage) (a answer, wrong string) {
 	case d.ReadOnly:
 		return a, "cannot be changed: leave it out"
 	case d.Kind == "checkbox":
-		switch strings.Trim(string(raw), `"`) {
-		case "true":
+		switch v {
+		case true, "true": // the schema has strings only
 			return answer{picked: []int{0}}, ""
-		case "false":
+		case false, "false":
 			return a, ""
 		}
 		return a, "is a box to tick: its value is true or false"
 	case chosen[d.Kind]:
-		return choose(d, raw)
+		return choose(d, v)
 	}
-	if json.Unmarshal(raw, &a.text) != nil || len(raw) == 0 || raw[0] != '"' {
+	s, ok := v.(string)
+	if !ok {
 		return a, "is a text: its value is a string"
 	}
-	a.text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(a.text) // it goes out as CRLF, whichever it is
+	a.text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s) // it goes out as CRLF, whichever it is
 	return a, wrongText(d, a.text)
 }
 
 // choose finds the options. Of several the value is a list, or a list written into a string, because the schema of the tool knows only strings.
-func choose(d wire.Field, raw json.RawMessage) (a answer, wrong string) {
-	var want []string
-	var one string
-	if json.Unmarshal(raw, &one) == nil && one != "" && !(d.Multiple && json.Unmarshal([]byte(one), &want) == nil) {
-		want = []string{one}
-	} else if one == "" && json.Unmarshal(raw, &want) != nil {
+func choose(d wire.Field, v any) (a answer, wrong string) {
+	if s, ok := v.(string); ok && s != "" {
+		v = []any{s}
+		if list, err := strictly([]byte(s)); err == nil && d.Multiple {
+			if _, ok := list.([]any); ok {
+				v = list
+			}
+		}
+	}
+	want, ok := texts(v)
+	if !ok {
 		return a, `is a list to choose from: its value is the text of an option, or of several options a list like ["...", "..."]`
 	}
 	if !d.Multiple && len(want) != 1 {
 		return a, "takes exactly one of its options"
 	}
-	texts := optionTexts(d)
+	all := optionTexts(d)
 	for _, w := range want {
 		w = oneLine(w, wire.MaxShort)
-		i := slices.Index(texts, w)
+		i := slices.Index(all, w)
 		if i < 0 {
-			i = slices.IndexFunc(texts, func(t string) bool { return strings.EqualFold(t, w) })
+			i = slices.IndexFunc(all, func(t string) bool { return strings.EqualFold(t, w) })
 		}
 		if i < 0 {
-			return answer{}, "has no option with the text you gave; " + nearestOf(texts, w)
+			return answer{}, "has no option with the text you gave; " + nearestOf(all, w)
 		}
 		a.picked = append(a.picked, i)
 	}
 	slices.Sort(a.picked)
 	a.picked = slices.Compact(a.picked)
 	return a, ""
+}
+
+// texts is a list of nothing but strings.
+func texts(v any) (out []string, ok bool) {
+	list, ok := v.([]any)
+	for _, x := range list {
+		s, is := x.(string)
+		out, ok = append(out, s), ok && is
+	}
+	return out, ok
 }
 
 // nearestOf names the options that have most in common with what was asked for.
@@ -186,8 +201,8 @@ func wrongText(d wire.Field, s string) string {
 	switch {
 	case d.Kind != "textarea" && strings.Contains(s, "\n"):
 		return "is a field of one line: no line break can be in its value"
-	case strings.ContainsFunc(s, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' }):
-		return "has a control character in its value"
+	case strings.ContainsFunc(s, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' || c == utf8.RuneError }):
+		return "has a control character in its value, or one that is no character"
 	case utf8.RuneCountInString(s) > wire.MaxWritten:
 		return fmt.Sprintf("can have at most %d characters", wire.MaxWritten)
 	case s == "":

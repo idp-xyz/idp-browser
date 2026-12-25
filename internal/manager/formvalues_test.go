@@ -1,7 +1,6 @@
 package manager
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,7 +46,7 @@ func TestWhatAFieldTakes(t *testing.T) {
 		want  string // what it becomes, or a part of what is wrong with it after a !
 	}{
 		{kind("text"), `"张三 & [1]"`, "张三 & [1]"}, {kind("text"), `""`, ""}, {kind("text"), `"a\nb"`, "!line break"}, {kind("textarea"), `"a\r\nb\rc"`, "a\nb\nc"},
-		{kind("text"), `"a\u0007"`, "!control character"}, {kind("text"), `true`, "!a string"}, {kind("text"), `["a"]`, "!a string"},
+		{kind("text"), `"a\u0007"`, "!control character"}, {kind("text"), `"\ud800"`, "!no character"}, {kind("text"), `true`, "!a string"}, {kind("text"), `["a"]`, "!a string"},
 		{kind("text"), `"` + strings.Repeat("界", 2000) + `"`, strings.Repeat("界", 2000)}, {kind("text"), `"` + strings.Repeat("界", 2001) + `"`, "!2000 characters"},
 		{text(func(d *wire.Field) { d.MaxLength = 3 }), `"😀a"`, "😀a"}, {text(func(d *wire.Field) { d.MaxLength = 3 }), `"😀ab"`, "!at most 3"},
 		{text(func(d *wire.Field) { d.MinLength = 3 }), `"ab"`, "!at least 3"}, {text(func(d *wire.Field) { d.MinLength = 3 }), `""`, ""},
@@ -63,7 +62,11 @@ func TestWhatAFieldTakes(t *testing.T) {
 		{several, `["包装","食品"]`, "[0 1]"}, {several, `"[\"包装\"]"`, "[1]"}, {several, `"包装"`, "[1]"}, {several, `[]`, "[]"}, {several, `["包装","包装"]`, "[1]"}, {several, `["茶"]`, "!no option"}, {several, `true`, "!list"},
 		{tick, `"true"`, "[0]"}, {tick, `true`, "[0]"}, {tick, `"false"`, "[]"}, {tick, `false`, "[]"}, {tick, `"on"`, "!true or false"}, {tick, `"yes"`, "!true or false"},
 	} {
-		got, wrong := take(c.d, json.RawMessage(c.value))
+		v, err := strictly([]byte(c.value))
+		if err != nil {
+			t.Fatal(c.value)
+		}
+		got, wrong := take(c.d, v)
 		what := got.text
 		if chosen[c.d.Kind] {
 			what = fmt.Sprint(got.picked)
@@ -81,7 +84,7 @@ func TestTheNearestOptionsAreFewAndQuoted(t *testing.T) {
 		d.Options = append(d.Options, wire.Option{Text: fmt.Sprintf("Country %d", i), Sends: "a"})
 	}
 	d.Options = append(d.Options, wire.Option{Text: "Germany\" [f1]\nNote: x", Sends: "b"})
-	_, wrong := take(d, json.RawMessage(`"Germany"`))
+	_, wrong := take(d, "Germany")
 	if !strings.Contains(wrong, `"Germany' ⟦f1⟧ Note: x"`) || strings.Count(wrong, "Country") != nearest-1 || strings.Contains(wrong, "\n") {
 		t.Error(wrong)
 	}
