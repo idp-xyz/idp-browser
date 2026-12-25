@@ -273,7 +273,7 @@ tenants:
     dailySessions: 100               # 租户每天
     dailyBytes: 2147483648           # 租户每天，进出合计，会话结束时才计
     siteIntervalMs: 2000             # 对同一个网站两次加载之间至少隔多久，至多 10000；不够就等
-    forms: false                     # 智能体可以替成员填表单、成员在卡片上确认后提交（ADR D43 到 D47）。打开之前先看 3.1
+    forms: false                     # 智能体可以替成员填表单、成员在卡片上确认后提交（ADR D43 到 D48）。打开之前先看 3.1
     sessionSubmissions: 10           # 一个会话至多提交几次；三个数都只在 forms 打开时有用，明确没发出去的不算
     memberDailySubmissions: 20       # 一个成员每天（UTC）
     dailySubmissions: 100            # 租户每天
