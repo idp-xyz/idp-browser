@@ -132,7 +132,8 @@ func TestTheToolsAreDeclaredAsTheHostReadsThem(t *testing.T) {
 		"browser_open": {[]string{"url"}, false}, "browser_navigate": {[]string{"session", "url"}, false}, "browser_follow": {[]string{"ref", "session"}, false},
 		"browser_scroll": {[]string{"session"}, false}, "browser_back": {[]string{"session"}, false}, "browser_snapshot": {[]string{"part", "session"}, true},
 		"browser_link": {[]string{"ref", "session"}, true}, "browser_extract": {[]string{"offset", "session"}, true}, "browser_close": {[]string{"session"}, false},
-		"browser_form": {[]string{"button", "form", "session", "values"}, true},
+		"browser_form":   {[]string{"button", "form", "session", "values"}, true},
+		"browser_submit": {[]string{"added", "addedMore", "blank", "blankMore", "button", "fields", "form", "method", "page", "preset", "repeat", "session", "title", "url"}, false},
 	}
 	if len(m.Result.Tools) != len(want) {
 		t.Errorf("%d tools", len(m.Result.Tools))
@@ -148,6 +149,9 @@ func TestTheToolsAreDeclaredAsTheHostReadsThem(t *testing.T) {
 			t.Errorf("%s: fields %v, additionalProperties %v", tool.Name, fields, tool.InputSchema.AdditionalProperties)
 		}
 		if hint, there := tool.Annotations["readOnlyHint"]; there != w.reads || hint != w.reads || !tool.Annotations["openWorldHint"] {
+			t.Errorf("%s: %v", tool.Name, tool.Annotations)
+		}
+		if tool.Annotations["destructiveHint"] != (tool.Name == "browser_submit") || tool.Annotations["idempotentHint"] {
 			t.Errorf("%s: %v", tool.Name, tool.Annotations)
 		}
 		if (tool.OutputSchema != nil) != (tool.Name == "browser_extract") { // with one, idp-host would render an empty list as "no results"
@@ -1306,9 +1310,11 @@ func TestTheOtherResultsCarryAnEmptyListOfCitationsAndTheErrorsACode(t *testing.
 			t.Errorf("%s of a pod has no sentence", from)
 		}
 	}
-	for from, c := range ofForm {
-		if _, ok := said[c]; !ok {
-			t.Errorf("%s of a pod has no sentence for a form", from)
+	for _, table := range []map[wire.Code]code{ofForm, ofAnswer} {
+		for from, c := range table {
+			if _, ok := said[c]; !ok {
+				t.Errorf("%s of a pod has no sentence for a form", from)
+			}
 		}
 	}
 }
@@ -1383,7 +1389,8 @@ func TestTheAuditHasOneLineForACallAndNamesOnlyTheHost(t *testing.T) {
 func TestTheCountersAnAlertLooksAtAreThereFromTheStart(t *testing.T) {
 	always := []string{"already_claimed_total", "budget_refused_total", "windows_opened_total", "panics_total",
 		`pods_refused_total{reason="stranger"}`, `pods_refused_total{reason="twice"}`, `claims_total{outcome="ok"}`, `claims_total{outcome="failed"}`, `claims_total{outcome="already_claimed"}`,
-		`refused_total{reason="capacity"}`, `refused_total{reason="unavailable"}`, `refused_total{reason="pod_failed"}`, `ended_total{why="pod_gone"}`, `ended_total{why="stranger"}`}
+		`refused_total{reason="capacity"}`, `refused_total{reason="unavailable"}`, `refused_total{reason="pod_failed"}`, `ended_total{why="pod_gone"}`, `ended_total{why="stranger"}`,
+		`forms_total{outcome="sent"}`, `forms_total{outcome="sent_unknown"}`}
 	onKubernetes := []string{`pods_deleted_total{reason="before_start"}`, `pods_deleted_total{reason="used"}`, `pods_deleted_total{reason="stranger"}`, `pods_deleted_total{reason="not_ready"}`,
 		`cluster_api_failures_total{call="list"}`, `cluster_api_failures_total{call="get"}`, `cluster_api_failures_total{call="delete"}`}
 	for cluster, want := range map[bool][]string{false: always, true: append(slices.Clone(always), onKubernetes...)} {

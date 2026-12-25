@@ -6,7 +6,7 @@
 //     makes one string of tenant and subject);
 //   - a request is read up to 64 KiB, not a mebibyte;
 //   - a refused assertion is logged with the name of the tool only if there is such a tool, and with a reason that is cut;
-//   - a tool can have its arguments as they were written (ArgumentsFrom), where a name that is there twice is still seen.
+//   - a tool can have its arguments as they were written (ArgumentsOf), where a name that is there twice is still seen.
 //
 // Any other fix in one copy belongs in the other.
 //
@@ -110,10 +110,10 @@ func CallerOf(ctx context.Context) Caller {
 	return c
 }
 
-// ArgumentsFrom returns the arguments of a tool request as they were written, or nil when there are none. The map that Call gets has only the last
-// of two with one name.
-func ArgumentsFrom(r *http.Request) json.RawMessage {
-	raw, _ := r.Context().Value(argumentsKey{}).(json.RawMessage)
+// ArgumentsOf returns the arguments of a tool request as they were written, by the request's context, or nil when there are none. The map that Call
+// gets has only the last of two with one name.
+func ArgumentsOf(ctx context.Context) json.RawMessage {
+	raw, _ := ctx.Value(argumentsKey{}).(json.RawMessage)
 	return raw
 }
 

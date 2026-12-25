@@ -3,6 +3,8 @@ package manager
 import (
 	"encoding/json"
 	"reflect"
+
+	wire "idp-browser/internal/sessionwire"
 )
 
 // readSubmission reads the arguments of browser_submit, if they have the shape of the design (3.3) at every depth: the names as they are written there,
@@ -44,7 +46,7 @@ func readSubmission(raw json.RawMessage) (*submission, bool) {
 // again makes what is to be sent from the form as it was read and nothing of the arguments but the values and the button. They have to be the same as
 // what comes of that, as a whole: the member has confirmed them, and the pod is told only what is made here.
 func (m *Manager) again(s *session, known *read, asked *submission) (*filled, error) {
-	mismatch := &failure{code: cMismatch, right: known.given}
+	mismatch := &failure{code: cMismatch, right: known.given.json}
 	button := ""
 	if asked.Button != nil {
 		button = asked.Button.Field
@@ -61,8 +63,9 @@ func (m *Manager) again(s *session, known *read, asked *submission) (*filled, er
 	if err != nil {
 		return nil, err
 	}
+	m.known(s, out, known.given)
 	if out.json != argumentsOf(asked) {
-		mismatch.right = out.json
+		mismatch.right, known.given = out.json, out
 		return nil, mismatch
 	}
 	return out, nil
@@ -97,6 +100,42 @@ func (known *read) values(asked []shown) (given map[string]answer, ok bool) {
 		given[d.Field] = a
 	}
 	return given, true
+}
+
+// submissionSchema is the shape for the model. It is only told what to copy; what counts is readSubmission.
+func submissionSchema() map[string]any {
+	text := func(what string) map[string]any { return map[string]any{"type": "string", "description": what} }
+	number := map[string]any{"type": "integer", "minimum": 1, "description": "How many more there are."}
+	list := func(items any, most int, what string) map[string]any {
+		return map[string]any{"type": "array", "items": items, "maxItems": most, "description": what}
+	}
+	or := func(what string) map[string]any { // one, or a list of several choices
+		return map[string]any{"type": []string{"string", "array"}, "items": map[string]any{"type": "string"}, "description": what}
+	}
+	field := func(kinds []string, more map[string]any, required ...string) map[string]any {
+		props := map[string]any{"label": text("What the page calls the field."), "kind": map[string]any{"type": "string", "enum": kinds},
+			"value": or("What is in the field; a list for several choices."), "sends": or("What the website gets for it, where that is something else.")}
+		for k, v := range more {
+			props[k] = v
+		}
+		return object(props, append(required, "label", "kind")...)
+	}
+	return object(map[string]any{
+		"session": map[string]any{"type": "string", "pattern": sessionShape.String(), "description": "The browsing session."},
+		"page":    text("The address of the page with the form."),
+		"url":     text("The address the form is sent to."),
+		"form":    map[string]any{"type": "string", "pattern": formShape.String(), "description": "The number of the form."},
+		"method":  map[string]any{"type": "string", "enum": []string{"GET", "POST"}},
+		"title":   text("What the page calls the form."),
+		"button":  object(map[string]any{"field": text("The number of the button."), "label": text("What it says."), "sends": text("What the website gets for it.")}, "field", "label"),
+		"fields": list(field([]string{"text", "choice", "choices", "tick"}, map[string]any{"field": text("The number of the field.")}, "field"), wire.MaxControls,
+			"Every field that is sent with a value."),
+		"blank": list(map[string]any{"type": "string"}, mostBlank, "The fields that stay empty."), "blankMore": number,
+		"preset": list(field([]string{"choice", "choices", "tick"}, nil), mostPreset, "What the page has chosen itself, where it cannot be seen."),
+		"added": list(object(map[string]any{"name": text("Its name."), "value": text("Its value."), "length": map[string]any{"type": "integer", "minimum": 1, "description": "How long its value is, when that is not shown."}}, "name"), mostAdded,
+			"What the page sends besides."), "addedMore": number,
+		"repeat": map[string]any{"type": "string", "enum": []string{wasAnswered, wasUnknown}, "description": "There when the member has sent the same before."},
+	}, "session", "page", "url", "form", "method", "fields")
 }
 
 // What repeat says: the website has answered the same content before, or nobody knows whether it got it.

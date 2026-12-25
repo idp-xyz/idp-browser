@@ -72,6 +72,7 @@ type filled struct {
 	button string
 	values []wire.Value // what is not as the page has it
 	bytes  int          // of the values that are sent for the member
+	to     destination
 
 	content string // what stands for what it says (formledger.go)
 	asOf    uint64 // when it was looked up whether the same was sent before
@@ -79,7 +80,7 @@ type filled struct {
 
 // fill puts the answers into a form, where they are given, and leaves in the other fields what the page has there.
 func fill(session string, f *wire.Form, g goes, b *wire.Button, given map[string]answer, repeat string) (*filled, error) {
-	out := &filled{args: submission{Session: session, Page: g.page, URL: g.url, Form: f.Form, Method: "POST", Title: oneLine(f.Name, mostName), Fields: []shown{}, Repeat: repeat}}
+	out := &filled{to: g.to, args: submission{Session: session, Page: g.page, URL: g.url, Form: f.Form, Method: "POST", Title: oneLine(f.Name, mostName), Fields: []shown{}, Repeat: repeat}}
 	a, unlisted, length := &out.args, 0, len(g.url) // length is what the address of a GET comes to
 	goesOut := func(name string, values ...string) {
 		for _, v := range values {

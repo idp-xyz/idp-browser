@@ -55,6 +55,12 @@ const (
 	cFormScripted    code = "form_scripted"
 	cFormTooLong     code = "form_too_long"
 	cMismatch        code = "form_mismatch"
+	cOwnSession      code = "form_needs_own_session"
+	cEnding          code = "session_ending"
+	cSentUnknown     code = "sent_unknown"
+	cAfterForm       code = "after_form"
+	cResends         code = "redirect_resends"
+	cNotShown        code = "answer_not_shown"
 )
 
 // said is what the model reads for a code: one fixed sentence, which says what to do. %HOST% and %ADDRESS% are the only places
@@ -102,7 +108,13 @@ var said = map[code]struct {
 	cFormCharset:     {text: "This form is sent in another character encoding than UTF-8, which cannot be done from here. Give the member the address of the page, so that they can fill in the form themselves."},
 	cFormInsecure:    {text: "This form is on an http page, or goes to an http address, where others could read what is sent, so it is not sent from here. Look for an https page of the website with the same form, or tell the member."},
 	cFormScripted:    {text: "This form is not sent by the browser but by a script of the page, which cannot be done from here. If it is a search, look for the same thing by links; otherwise give the member the address of the page, so that they can fill in the form themselves."},
-	cMismatch:        {text: "These are not the arguments that belong to the form and its values, so nothing was sent. Do not write or change them yourself: to change a value call browser_form again."},
+	cMismatch:        {text: "These are not the arguments that belong to the form and its values. Do not write or change them yourself: to change a value call browser_form again."},
+	cOwnSession:      {text: "This session has been to more than one website, and a form is only filled in where no other website was open before it. Close the session with browser_close, and open the page with the form in a new one with browser_open."},
+	cEnding:          {text: "This session ends too soon for the member to look at a form and confirm it. Close it with browser_close, open the page with the form in a new one with browser_open, and fill the form in there."},
+	cSentUnknown:     {text: "The form was on its way, and nobody knows whether the website got it. Do not send it again: tell the member that the result is not known, and that they can ask the website whether it has arrived.", failed: true},
+	cAfterForm:       {text: "A form was sent in this session, so no link is followed here any more, and there is no scrolling and no going back. Read the page that is open with browser_snapshot or browser_extract. To go on reading elsewhere, close the session with browser_close and open the address with browser_open."},
+	cResends:         {text: "The website wanted the form to be sent once more, to another address, which was not done.", failed: true},
+	cNotShown:        {text: "The website's answer could not be shown.", failed: true},
 	cFormTooLong:     {text: "This form, or what would be sent with it, is longer than a member can be shown for confirmation. If the values you gave are long, make them shorter; otherwise give the member the address of the page, so that they can fill in the form themselves."},
 }
 
@@ -116,6 +128,10 @@ type failure struct {
 	why     string // for the log: never a string of a page or of a pod
 	instead string // a sentence of this program in the place of the code's own
 	right   string // the arguments browser_submit should have had
+
+	// sent is what is known of the form that was to be sent: wire.SentNo, wire.SentYes, or empty, which is that nobody knows. status is the website's.
+	sent   string
+	status int
 }
 
 func (f *failure) Error() string { return string(f.code) + ": " + f.why }
@@ -140,6 +156,9 @@ func (f *failure) result() mcp.Result {
 		address = " Ask for this form instead:\n" + f.address
 	}
 	text = strings.NewReplacer("%HOST%", host, "%ADDRESS%", address).Replace(text)
+	if f.sent == wire.SentNo {
+		text += " Nothing was sent."
+	}
 	if f.right != "" { // the page's words are in it: nothing is replaced there
 		text += " The right ones are these; if the member still wants the form sent, call browser_submit with exactly these arguments:\n" + f.right
 	}
@@ -151,6 +170,9 @@ func (f *failure) result() mcp.Result {
 var ofForm = map[wire.Code]code{
 	wire.NoSuchRef: cNoForm, wire.FormUnsupported: cFormUnsupported, wire.FormCharset: cFormCharset, wire.FormInsecure: cFormInsecure, wire.FormTooLong: cFormTooLong,
 }
+
+// ofAnswer is the same for the message that sends one: what became of the website's answer.
+var ofAnswer = map[wire.Code]code{wire.RedirectResends: cResends, wire.AnswerNotShown: cNotShown}
 
 // ofPod is what a refusal of a pod is for the model. Every code of a page or an address is here; whatever else a pod says to a
 // message that this manager signed means that the pod is broken, or not the one it was, and is not in the table.

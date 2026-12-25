@@ -15,7 +15,7 @@ import (
 // read is a form as the pod told it last, for as long as its document is there, and what the model was given of it.
 type read struct {
 	*wire.Form
-	given string // the arguments of browser_submit; empty: there was something missing
+	given *filled // the arguments of browser_submit; nil: there was something missing
 }
 
 const formOffSite = "This form sends what is written in it to %HOST%, which is another website than the one the member confirmed, so it cannot be sent from here. " +
@@ -23,6 +23,9 @@ const formOffSite = "This form sends what is written in it to %HOST%, which is a
 
 func (m *Manager) browserForm(c call, who owner, _ Policy, a args, au *audit) (mcp.Result, error) {
 	return m.use(who, a.session, false, au, func(s *session) (mcp.Result, error) {
+		if err := m.mayFill(s); err != nil {
+			return mcp.Result{}, err
+		}
 		if s.shown == nil {
 			return mcp.Result{}, no(cStale)
 		}
@@ -49,7 +52,15 @@ func (m *Manager) browserForm(c call, who owner, _ Policy, a args, au *audit) (m
 		if err != nil {
 			return mcp.Result{}, err
 		}
+		m.known(s, out, nil)
 		var notes []string
+		switch {
+		case len(wrong) > 0: // there are no arguments that could say so
+		case out.args.Repeat == wasAnswered:
+			notes = append(notes, "this member has sent the same to this website today, and it has answered. The arguments say so, and the member is told: ask first whether it is to be sent again.")
+		case out.args.Repeat == wasUnknown:
+			notes = append(notes, "this member has sent the same to this website today, and nobody knows whether it has arrived. The arguments say so, and the member is told: ask first whether it is to be sent again.")
+		}
 		if g.scripted {
 			notes = append(notes, "this website usually sends the form by a script of its own, so it may not accept it.")
 		}
@@ -61,8 +72,8 @@ func (m *Manager) browserForm(c call, who owner, _ Policy, a args, au *audit) (m
 			return mcp.Result{}, no(cFormTooLong)
 		}
 		known := &read{Form: f}
-		if len(wrong) == 0 {
-			known.given = out.json
+		if au.outcome = "incomplete"; len(wrong) == 0 {
+			known.given, au.outcome = out, "ready"
 		}
 		if s.forms == nil {
 			s.forms = map[string]*read{}
@@ -70,6 +81,20 @@ func (m *Manager) browserForm(c call, who owner, _ Policy, a args, au *audit) (m
 		s.forms[a.form] = known
 		return answered(text), nil
 	})
+}
+
+// mayFill says whether a form can be filled in in this session and sent from it at all. The page's form is not even asked for otherwise: nobody is to
+// write something down, or to look for it, that then cannot be sent.
+func (m *Manager) mayFill(s *session) error {
+	if len(s.been) > 1 { // two websites were in one browser, and one could have looked at the other
+		return no(cOwnSession)
+	}
+	if m.now().Add(formTakes).After(s.born.Add(m.cfg.Limits.Life)) {
+		return no(cEnding)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mayStill(s)
 }
 
 // with is the button a form goes out with, and how: the one that was asked for, or the only one there is. Otherwise which says that one has to be

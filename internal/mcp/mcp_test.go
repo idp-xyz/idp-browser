@@ -184,7 +184,7 @@ func TestTheMethodHeaderIsRequiredAndMustMatchTheBody(t *testing.T) {
 func TestAToolCanHaveItsArgumentsAsTheyWereWritten(t *testing.T) {
 	var got json.RawMessage
 	s := newServer(t, []Tool{{Name: "echo", InputSchema: map[string]any{"type": "object"}, Call: func(r *http.Request, _ map[string]json.RawMessage) Result {
-		got = ArgumentsFrom(r)
+		got = ArgumentsOf(r.Context())
 		return Result{Text: "x"}
 	}}})
 	for params, want := range map[string]string{`"arguments":{"x":1,"x":2, "y":"\u005b"},`: `{"x":1,"x":2, "y":"\u005b"}`, ``: ``} {
@@ -192,7 +192,7 @@ func TestAToolCanHaveItsArgumentsAsTheyWereWritten(t *testing.T) {
 			t.Errorf("%d %v: got %s, want %s", w.Code, m, got, want)
 		}
 	}
-	if ArgumentsFrom(httptest.NewRequest(http.MethodPost, "/", nil)) != nil {
+	if ArgumentsOf(t.Context()) != nil {
 		t.Error("arguments of a request that has none")
 	}
 }

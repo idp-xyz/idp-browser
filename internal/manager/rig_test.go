@@ -536,6 +536,11 @@ func (p *fakePod) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		answer(wire.Link{Ref: ref.Ref, URL: "https://beta.test/x?y=1", OffSite: true})
 	case wire.PathForm:
 		refuse(wire.NoSuchRef) // a test says which forms there are (tells)
+	case wire.PathSubmit:
+		p.gen++
+		sent := p.page(p.base + "sent")
+		sent.Sent = wire.SentYes
+		answer(sent)
 	case wire.PathExtract:
 		answer(wire.Text{URL: p.base + "same", Title: "A page", Status: 200, Generation: p.gen, Text: "The main text.\nTwo lines."})
 	case wire.PathClose:

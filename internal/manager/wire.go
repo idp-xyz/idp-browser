@@ -103,8 +103,8 @@ func (m *Manager) tell(ctx context.Context, l *lease, path string, in, out any, 
 	status, raw, err := exchange(req, wire.MaxAnswer)
 	var op *net.OpError
 	switch {
-	case errors.As(err, &op) && op.Op == "dial": // nobody is there: the pod is gone
-		return &failure{code: cEnded, over: true, why: path + ": no pod answers"}
+	case errors.As(err, &op) && op.Op == "dial": // nobody is there: the pod is gone, and has not heard of this
+		return &failure{code: cEnded, over: true, why: path + ": no pod answers", sent: onlyFor(path, wire.SentNo)}
 	case errors.Is(err, errTooLong):
 		return broken("an answer that is too long")
 	case ctx.Err() != nil:
@@ -121,7 +121,7 @@ func (m *Manager) tell(ctx context.Context, l *lease, path string, in, out any, 
 	if wire.DecodeStrict(raw, &f) != nil {
 		return broken(fmt.Sprintf("status %d and no reason", status))
 	}
-	c := f.Error.Code
+	c, sent := f.Error.Code, onlyFor(path, f.Error.Sent)
 	if c == wire.AlreadyClaimed || c == wire.ClaimFailed {
 		return &failure{code: cPodFailed, over: true, taken: c == wire.AlreadyClaimed, why: string(c)}
 	}
@@ -129,10 +129,17 @@ func (m *Manager) tell(ctx context.Context, l *lease, path string, in, out any, 
 	if form, ok := ofForm[c]; ok && (path == wire.PathForm || path == wire.PathSubmit) {
 		to, known = form, true
 	}
-	if !known || wire.HTTPStatus(c) != status {
-		return broken("a refusal it has no reason for") // its word is not repeated, not even in the log
+	if answer, ok := ofAnswer[c]; ok && path == wire.PathSubmit {
+		to, known = answer, true
 	}
-	no := &failure{code: to, why: path + ": " + string(c), over: to == cEnded}
+	if !known || wire.HTTPStatus(c) != status {
+		no := &failure{code: cPodFailed, over: true, why: path + ": a refusal it has no reason for"} // its word is not repeated, not even in the log
+		if wire.HTTPStatus(c) == status {
+			no.sent = sent
+		}
+		return no
+	}
+	no := &failure{code: to, why: path + ": " + string(c), over: to == cEnded, sent: sent, status: f.Error.Status}
 	switch to {
 	case cOffSite:
 		no.host = f.Error.Host
@@ -146,6 +153,14 @@ func (m *Manager) tell(ctx context.Context, l *lease, path string, in, out any, 
 		}
 	}
 	return no
+}
+
+// onlyFor is what is known of a form that was to be sent, when the message was to send one; anything but a clear yes or no is nothing.
+func onlyFor(path, sent string) string {
+	if path == wire.PathSubmit && (sent == wire.SentNo || sent == wire.SentYes) {
+		return sent
+	}
+	return ""
 }
 
 // otherForm is the address a pod offers in place of one it refused for its form, if it is an address, and one of the host that was

@@ -46,7 +46,20 @@ type Limits struct {
 // DefaultLimits: the member's confirmation covers about 29 bytes.
 var DefaultLimits = Limits{Life: 60 * time.Minute, Idle: 10 * time.Minute, Actions: 30, Bits: 240, Calls: 200}
 
+// idle is how long a session is left alone before it ends. A member who has a form to confirm reads it, and may ask somebody.
+func (l Limits) idle(form bool) time.Duration {
+	if form {
+		return max(l.Idle, formIdle)
+	}
+	return l.Idle
+}
+
 const (
+	// formIdle is Limits.Idle of a session in which a form waits for the member.
+	formIdle = 20 * time.Minute
+	// formTakes is how much of its life a session has to have left for that.
+	formTakes = 16 * time.Minute
+
 	// actionTime is what a pod may spend on one action: less than the window (proxy.MaxWindow), which is open longer than that.
 	actionTime = 25 * time.Second
 	// heldFor is how long after its last use a session is not given up for another one of the same member: a second conversation
@@ -91,6 +104,8 @@ type session struct {
 	busy, over bool // over: it is being ended, and nothing is relayed any more
 	calls      int
 	sent       int    // forms
+	waits      bool   // for the member, who has a form to confirm
+	handed     bool   // the pod was given what a member has written
 	pod        Pod    // of its lease, for those who do not own the session
 	lost       string // why it cannot go on with that pod (podGone, Stranger): it ends as soon as nobody uses it
 
@@ -103,6 +118,8 @@ type session struct {
 	actions, bits int // used up since the member's last confirmation
 	shown         *snapshot
 	forms         map[string]*read // of the page that is open, by their numbers
+	been          map[string]bool  // the sites it was ever told to go to, whatever came of that: nothing is taken out
+	after         bool             // a form was sent with a POST, or may have been
 }
 
 // lease is one pod for one session: the pod, the registration at the proxy that was made for it, and what the session is called
@@ -404,8 +421,9 @@ func (m *Manager) vacate(addr string) bool {
 }
 
 // room says what stands in the way of a session of who, as far as that is known without asking a pod. victim is a session of the
-// same member that nobody uses any more and that would have to go; others are the tenant's sessions besides that one. mu held.
-func (m *Manager) room(who owner, p Policy) (victim *session, others int, err error) {
+// same member that nobody uses any more and that would have to go; others are the tenant's sessions besides that one. instead, if it is still
+// there, is the one that goes, whatever the member's limit and whenever it was used. mu held.
+func (m *Manager) room(who owner, p Policy, instead *session) (victim *session, others int, err error) {
 	now := m.now()
 	d := m.usage(now)
 	t := d.of(who.tenant)
@@ -427,6 +445,12 @@ func (m *Manager) room(who owner, p Policy) (victim *session, others int, err er
 			}
 		}
 	}
+	if instead != nil && m.sessions[instead.id] == instead && !instead.over {
+		if instead.busy {
+			return nil, 0, no(cBusy)
+		}
+		return instead, others - 1, nil
+	}
 	if mine < p.MemberConcurrent {
 		victim = nil
 	} else if victim.busy || now.Sub(victim.used) < heldFor {
@@ -438,10 +462,10 @@ func (m *Manager) room(who owner, p Policy) (victim *session, others int, err er
 }
 
 // admit makes room for a session of who, or says why there is none. The session is counted, and busy until leave.
-func (m *Manager) admit(who owner, p Policy, pods []Pod) (*session, error) {
+func (m *Manager) admit(who owner, p Policy, pods []Pod, instead *session) (*session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	victim, others, err := m.room(who, p)
+	victim, others, err := m.room(who, p, instead)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +544,7 @@ func (m *Manager) claim(c call, s *session, pods []Pod) error {
 			return err
 		}
 		l.registered, l.told = true, true
-		idle := min(m.cfg.Limits.Idle+2*time.Minute, time.Hour) // this process ends an idle session; the pod does when there is no such process any more
+		idle := min(m.cfg.Limits.idle(s.policy.Forms)+2*time.Minute, time.Hour) // this process ends an idle session; the pod does when there is no such process any more
 		var st wire.Status
 		err = m.tell(c.ctx, l, wire.PathClaim, wire.Claim{Proxy: proxy, Registration: l.registration, Token: l.token,
 			LifeMs: m.cfg.Limits.Life.Milliseconds(), IdleMs: idle.Milliseconds(), ActionMs: actionTime.Milliseconds()}, &st, m.wait.claim)
@@ -673,7 +697,7 @@ func (m *Manager) expired(s *session, now time.Time) string {
 		return s.lost
 	case now.Sub(s.born) >= m.cfg.Limits.Life:
 		return "life"
-	case now.Sub(s.used) >= m.cfg.Limits.Idle:
+	case now.Sub(s.used) >= m.cfg.Limits.idle(s.waits):
 		return "idle"
 	}
 	return ""
@@ -682,7 +706,10 @@ func (m *Manager) expired(s *session, now time.Time) string {
 func (m *Manager) leave(s *session) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.busy, s.used = false, m.now()
+	s.busy, s.used, s.waits = false, m.now(), false
+	for _, f := range s.forms {
+		s.waits = s.waits || f.given != nil
+	}
 }
 
 // pace waits until the tenant may load from a site again. Who comes meanwhile waits behind. A wait after which the call would have no
@@ -722,6 +749,14 @@ var overAtProxy = map[refusedByProxy]bool{"expired": true, "limit_session_reques
 // takes. The window is closed when the pod has answered and when it has not, whatever comes in between. The page has to be on one
 // of the sites of ok.
 func (m *Manager) load(c call, s *session, path string, in any, newPage bool, site string, ok []string) (p *wire.Page, err error) {
+	told := false
+	defer func() {
+		if err != nil && !told { // the pod has not heard of it
+			f := *asFailure(err)
+			f.sent = onlyFor(path, wire.SentNo)
+			err = &f
+		}
+	}()
 	late := cBusy
 	if path == wire.PathOpen {
 		late = cCapacity
@@ -730,6 +765,10 @@ func (m *Manager) load(c call, s *session, path string, in any, newPage bool, si
 		return nil, err
 	}
 	l := s.lease
+	if s.been == nil {
+		s.been = map[string]bool{}
+	}
+	s.been[site] = true
 	if err := m.proxy.openWindow(c.ctx, l, newPage); err != nil {
 		var known refusedByProxy
 		switch {
@@ -748,6 +787,15 @@ func (m *Manager) load(c call, s *session, path string, in any, newPage bool, si
 			p, err = nil, &failure{code: cProxy, over: true, why: "the window was not closed: " + cerr.Error()}
 		}
 	}()
+	if told = true; newPage {
+		s.forms = nil // their page is left
+	}
+	if path == wire.PathSubmit {
+		s.shown = nil
+		m.mu.Lock()
+		s.handed = true
+		m.mu.Unlock()
+	}
 	p = &wire.Page{}
 	if err := m.tell(c.ctx, l, path, in, p, m.wait.answer); err != nil {
 		return nil, err

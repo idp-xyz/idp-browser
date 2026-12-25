@@ -61,7 +61,7 @@ func (m *Manager) mayStill(s *session) error {
 	return nil
 }
 
-const noMoreForms = "As many forms as may be sent in this session, or by this member or this organisation in a day, have been sent; the count of the day starts again at 00:00 UTC. Nothing was sent. Tell the member, and do not try again today."
+const noMoreForms = "As many forms as may be sent in this session, or by this member or this organisation in a day, have been sent; the count of the day starts again at 00:00 UTC. Tell the member, and do not try again today."
 
 // reserve counts a submission and writes it down as unknown, before the pod hears of it: whatever happens then, nobody forgets that it may have been
 // sent. The caller has to say what became of it, once. An error of cMismatch is that the same was sent since out was made.

@@ -103,7 +103,7 @@ func TestASubmissionIsComparedAsAWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	known := &read{Form: f, given: first.json}
+	known := &read{Form: f}
 	for name, c := range map[string]struct {
 		from, to string
 		sent     string // the values that go to the pod; empty: it is refused
@@ -144,6 +144,7 @@ func TestASubmissionIsComparedAsAWhole(t *testing.T) {
 			t.Errorf("%s: not even read", name)
 			continue
 		}
+		known.given = r.m.known(s, first, nil)
 		out, err := r.m.again(s, known, asked)
 		if err != nil {
 			f := asFailure(err)
@@ -151,7 +152,7 @@ func TestASubmissionIsComparedAsAWhole(t *testing.T) {
 			if right == "" {
 				right = first.json
 			}
-			if c.sent != "" || f.code != cMismatch || !strings.Contains(f.result().Text, right) || !strings.Contains(f.result().Text, "othing was sent") {
+			if c.sent != "" || f.code != cMismatch || !strings.Contains(f.result().Text, right) {
 				t.Errorf("%s: %s", name, f.result().Text)
 			}
 			continue

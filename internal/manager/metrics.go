@@ -36,7 +36,8 @@ var (
 		series("pods_refused_total", "reason", Stranger), series("pods_refused_total", "reason", Twice),
 		series("claims_total", "outcome", "ok"), series("claims_total", "outcome", "failed"), series("claims_total", "outcome", string(wire.AlreadyClaimed)),
 		series("refused_total", "reason", string(cCapacity)), series("refused_total", "reason", string(cProxy)), series("refused_total", "reason", string(cPodFailed)),
-		series("ended_total", "why", podGone), series("ended_total", "why", Stranger)}
+		series("ended_total", "why", podGone), series("ended_total", "why", Stranger),
+		series("forms_total", "outcome", "sent"), series("forms_total", "outcome", string(cSentUnknown))}
 	countedOnKubernetes = []string{series("pods_deleted_total", "reason", beforeStart), series("pods_deleted_total", "reason", string(usedUp)),
 		series("pods_deleted_total", "reason", string(stranger)), series("pods_deleted_total", "reason", string(unready)),
 		series("cluster_api_failures_total", "call", "list"), series("cluster_api_failures_total", "call", "get"), series("cluster_api_failures_total", "call", "delete")}
