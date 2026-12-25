@@ -129,6 +129,51 @@ func TestAnotherWebsiteAfterAFormIsOpenedInAnotherPod(t *testing.T) {
 	r.do("browser_snapshot", of(s))
 }
 
+// A model may ask for both in one message: the form is sent while the navigation has not entered the session yet. It has seen that the session is busy, and
+// finds a browser that was given a form when it gets in.
+func TestTheBrowserThatWasJustGivenAFormIsNotTakenElsewhere(t *testing.T) {
+	r, s, arguments := ready(t, anInquiry())
+	if got := r.submit(arguments); got.IsError {
+		t.Fatalf("%s", got.Raw)
+	}
+	r.did()
+	mine, c := r.m.sessions[s], call{t.Context(), r.now().Add(time.Minute)}
+	navigate := func(url string) error {
+		to, err := r.m.destination(url, mine.policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.m.goElsewhere(c, mine, to)
+		return err
+	}
+	if err := navigate(beta); err == nil || asFailure(err).code != cBusy || asFailure(err).over {
+		t.Errorf("%v", err)
+	}
+	r.expect("nothing is opened")
+	if len(mine.been) != 1 {
+		t.Errorf("%v", mine.been)
+	}
+	if err := navigate(alpha + "other"); err != nil {
+		t.Errorf("the same website: %v", err)
+	}
+	if got := sessionIn(t, r.do("browser_navigate", of(s, "url", beta))); got == s { // and the next call takes another pod
+		t.Error("the same session")
+	}
+}
+
+// After a search the results are there to be followed, and a model that has read otherwise would not.
+func TestOnlyAPostIsSaidToEndTheFollowing(t *testing.T) {
+	r := newRig(t, options{})
+	for _, tool := range r.declared("tools/list")["tools"].([]any) {
+		if tool := tool.(map[string]any); tool["name"] == submitTool && !strings.Contains(tool["description"].(string), " After a form with the method POST no more links are followed in the session (after_form); the results of a search (GET) can be followed as always.") {
+			t.Errorf("%s", tool["description"])
+		}
+	}
+	if text := said[cAfterForm].text; !strings.HasPrefix(text, "A form was sent in this session with the method POST, so no link is followed here any more") {
+		t.Error(text)
+	}
+}
+
 func TestASessionWaitsForAMemberWhoHasAFormToConfirm(t *testing.T) {
 	r, s, _ := ready(t, anInquiry())
 	r.later(19 * time.Minute)
