@@ -52,7 +52,7 @@ type Config struct {
 
 	Log *slog.Logger
 
-	// Acceptance and tests only. TestOrigins is the setting of the other binaries; the others have none.
+	// Acceptance and tests only. TestOrigins is the setting of the other binaries, and TestTrustSPKI has one of its own here; the others have none.
 	TestOrigins      map[string]bool
 	TestTrustSPKI    []string       // render.Config.TestTrustSPKI
 	TestRoots        *x509.CertPool // for the fetch of robots.txt

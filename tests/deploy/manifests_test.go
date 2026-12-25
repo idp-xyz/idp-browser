@@ -798,6 +798,9 @@ func TestNothingTestOnlyIsShipped(t *testing.T) {
 			if strings.Contains(line, "IDP_BROWSER_TEST_ORIGINS") && !(e.Name() == "renderer.yaml" && strings.Contains(line, "Never IDP_BROWSER_TEST_ORIGINS")) {
 				t.Errorf("%s:%d mentions IDP_BROWSER_TEST_ORIGINS: %s", e.Name(), i+1, line)
 			}
+			if strings.Contains(line, "SSL_CERT_") { // it takes the place of every public root
+				t.Errorf("%s:%d: roots of its own: %s", e.Name(), i+1, line)
+			}
 			if strings.Contains(strings.ToLower(line), "spki") || strings.Contains(line, "ignore-certificate-errors") {
 				t.Errorf("%s:%d: a certificate exception: %s", e.Name(), i+1, line)
 			}

@@ -376,3 +376,74 @@ func TestSessionTheProcessServesOneSessionAndExits(t *testing.T) {
 		t.Errorf("the log says where the session was, or its token: %s", s)
 	}
 }
+
+// An acceptance submits forms, which go over https only, to a site of its own: the process is told to trust that site's key (Chromium) and its
+// authority (the fetch of robots.txt). The binary is the one next to the tests, or the image's.
+func TestSessionTheProcessOpensATestSiteOverHTTPS(t *testing.T) {
+	binary := filepath.Join(filepath.Dir(os.Args[0]), "idp-browser-session")
+	if _, err := os.Stat(binary); err != nil {
+		binary = "/idp-browser-session"
+	}
+	if _, err := os.Stat(binary); err != nil {
+		t.Skip("not in the image")
+	}
+	r := newSession(t, sopts{fresh: true})
+	r.html("alpha.test/", `HERE`)
+	der, _ := x509.MarshalPKIXPublicKey(r.signer.Key.Public())
+	r.pod.End(wire.EndStop) // the one of the harness, whose files are in /tmp
+	_ = os.RemoveAll(filepath.Dir(r.cfg.ProfileDir))
+	env := []string{"IDP_BROWSER_SESSION_WRITABLE_DIRS=/profile,/tmp,/dev/shm", "IDP_BROWSER_PROFILE_DIR=/profile", "IDP_BROWSER_CHROME=" + chromePath(),
+		"IDP_BROWSER_TEST_ORIGINS=alpha.test:" + r.https, "IDP_BROWSER_SESSION_MANAGER_KEY_FILE=/proc/self/fd/3", "POD_UID=uid-1"}
+	for _, c := range []struct {
+		name string
+		more []string
+		want string
+	}{
+		{"as it is", nil, "robots_unreachable"},
+		{"the authority only", []string{"SSL_CERT_FILE=/proc/self/fd/4"}, "ERR_CERT_AUTHORITY_INVALID"},
+		{"the key only", []string{"IDP_BROWSER_TEST_TRUST_SPKI=" + r.cfg.TestTrustSPKI[0]}, "robots_unreachable"},
+		{"both", []string{"SSL_CERT_FILE=/proc/self/fd/4", "IDP_BROWSER_TEST_TRUST_SPKI=" + r.cfg.TestTrustSPKI[0]}, "HERE"},
+	} {
+		l, _ := net.Listen("tcp", "127.0.0.1:0")
+		addr := l.Addr().String()
+		l.Close()
+		cmd, out := exec.Command(binary), &bytes.Buffer{}
+		cmd.Stdout, cmd.Stderr = out, out
+		cmd.Env = append(append([]string{"IDP_BROWSER_SESSION_LISTEN=" + addr, "SSL_CERT_DIR=/nonexistent"}, env...), c.more...)
+		for _, b := range []*pem.Block{{Type: "PUBLIC KEY", Bytes: der}, {Type: "CERTIFICATE", Bytes: r.cert}} { // there is no place for a file that would not count as something left
+			f, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = pem.Encode(w, b)
+			w.Close()
+			defer f.Close()
+			cmd.ExtraFiles = append(cmd.ExtraFiles, f)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		r.podURL, r.id = "http://"+addr, "uid-1"
+		up := false
+		for i := 0; i < 300 && !up; i++ {
+			resp, err := http.Get(r.podURL + wire.PathIdentity)
+			if up = err == nil; up {
+				resp.Body.Close()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !up {
+			_ = cmd.Process.Kill()
+			t.Fatalf("%s: not there\n%s", c.name, out)
+		}
+		if code, raw := r.send(wire.PathClaim, r.limits); code != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.name, code, raw)
+		}
+		if _, raw := r.send(wire.PathOpen, wire.Address{URL: r.s("alpha.test/")}); !strings.Contains(string(raw), c.want) {
+			t.Errorf("%s: %s, want %s", c.name, raw, c.want)
+		}
+		r.send(wire.PathClose, wire.Empty{})
+		_ = cmd.Wait()
+		_ = os.Remove("/profile/claimed") // the next one is another container
+	}
+}

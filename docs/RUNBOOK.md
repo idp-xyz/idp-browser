@@ -229,6 +229,7 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 | `POD_UID` | 随机 | 消息绑定的身份：Kubernetes 里用 downward API 给 `metadata.uid` |
 | `IDP_BROWSER_SESSION_MEMORY_MB` | 1536 | 浏览器进程树比认领时多出这么多，会话就结束（`memory`）。看增长，同 `_RENDER_MEMORY_MB` |
 | `IDP_BROWSER_SETTLE_MS`、`_CHROME`、`_PROFILE_DIR`、`_NO_SANDBOX`、`_ISOLATED_BY`、`_PORTS`、`_TEST_ORIGINS` | 同渲染器 | |
+| `IDP_BROWSER_TEST_TRUST_SPKI` | 无 | **只给测试**：公钥的 SHA-256（base64，逗号分隔）。Chromium 对用这把公钥的证书不问是谁签的，于是验收里自己的 https 站点打得开。设了就在日志里警告；格式不对：启动失败，退出码 2。`tests/deploy` 保证清单里没有它。Pod 自己取 `robots.txt` 不看它，看 Go 的 `SSL_CERT_FILE`：指到测试 CA 的 PEM 文件就行（要是只读挂载）；**设了它，公网的根证书就都不算数了**，这个 Pod 只打得开测试站点 |
 
 代理的地址、凭据、寿命、空闲、每个动作的时间随认领来，不是设置。退出码：0 会话结束了（不管为什么），1 起不来（目录不空、有没写进去的可写处、Chromium 起不来），2 设置不对。没有指标，也没有运维口：探活用 `GET /v1/identity`。
 

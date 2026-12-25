@@ -19,6 +19,9 @@
 //	IDP_BROWSER_SETTLE_MS                the longest wait for a loaded page to go quiet (default 5000)
 //	IDP_BROWSER_CHROME, IDP_BROWSER_PROFILE_DIR, IDP_BROWSER_NO_SANDBOX, IDP_BROWSER_ISOLATED_BY, IDP_BROWSER_PORTS,
 //	IDP_BROWSER_TEST_ORIGINS             as for idp-browser
+//	IDP_BROWSER_TEST_TRUST_SPKI          for tests only: the SHA-256 of public keys, in base64, comma-separated. Chromium takes a
+//	                                     certificate with one of them whoever has signed it. The fetch of robots.txt goes by
+//	                                     SSL_CERT_FILE instead, which then takes the place of all public roots
 //
 // The address of the egress proxy, the session's credential there and the limits come with the claim.
 package main
@@ -61,16 +64,17 @@ func main() {
 	keyPEM := r.File("IDP_BROWSER_SESSION_MANAGER_KEY_FILE")
 	dirs := r.String("IDP_BROWSER_SESSION_WRITABLE_DIRS", "")
 	cfg := session.Config{
-		PodID:       r.String("POD_UID", ""),
-		ChromePath:  r.String("IDP_BROWSER_CHROME", "/headless-shell/headless-shell"),
-		ProfileDir:  r.String("IDP_BROWSER_PROFILE_DIR", "/profile"),
-		NoSandbox:   r.Bool("IDP_BROWSER_NO_SANDBOX", false),
-		IsolatedBy:  r.String("IDP_BROWSER_ISOLATED_BY", ""),
-		MemoryMB:    r.Int("IDP_BROWSER_SESSION_MEMORY_MB", 1536, 64, 1<<20),
-		Settle:      time.Duration(r.Int("IDP_BROWSER_SETTLE_MS", 5000, 100, 30000)) * time.Millisecond,
-		Ports:       r.Ports("IDP_BROWSER_PORTS", nil),
-		TestOrigins: r.Origins("IDP_BROWSER_TEST_ORIGINS"),
-		Log:         log,
+		PodID:         r.String("POD_UID", ""),
+		ChromePath:    r.String("IDP_BROWSER_CHROME", "/headless-shell/headless-shell"),
+		ProfileDir:    r.String("IDP_BROWSER_PROFILE_DIR", "/profile"),
+		NoSandbox:     r.Bool("IDP_BROWSER_NO_SANDBOX", false),
+		IsolatedBy:    r.String("IDP_BROWSER_ISOLATED_BY", ""),
+		MemoryMB:      r.Int("IDP_BROWSER_SESSION_MEMORY_MB", 1536, 64, 1<<20),
+		Settle:        time.Duration(r.Int("IDP_BROWSER_SETTLE_MS", 5000, 100, 30000)) * time.Millisecond,
+		Ports:         r.Ports("IDP_BROWSER_PORTS", nil),
+		TestOrigins:   r.Origins("IDP_BROWSER_TEST_ORIGINS"),
+		TestTrustSPKI: r.KeyHashes("IDP_BROWSER_TEST_TRUST_SPKI"),
+		Log:           log,
 	}
 	if r.Err != nil {
 		die(2, "%v", r.Err)
@@ -103,6 +107,9 @@ func main() {
 	}
 	if len(cfg.TestOrigins) > 0 {
 		log.Warn("TEST ORIGINS are set: the address rules do not apply to them. Never in production.", "origins", len(cfg.TestOrigins))
+	}
+	if len(cfg.TestTrustSPKI) > 0 {
+		log.Warn("TEST KEYS are trusted: whoever has one of them can be any https website for the browser. Never in production.", "keys", len(cfg.TestTrustSPKI))
 	}
 	mounts, err := os.ReadFile("/proc/self/mountinfo")
 	if err == nil {

@@ -60,6 +60,7 @@ type srig struct {
 	px     string // the proxy's address
 	limits wire.Claim
 	hold   bool       // the window stays open between the actions
+	cert   []byte     // of the secure origin
 	live   func() int // sessions registered at the proxy, the harness's own among them
 
 	mu   sync.Mutex
@@ -108,6 +109,7 @@ func newSession(t *testing.T, o sopts) *srig {
 	plain := httptest.NewServer(h)
 	t.Cleanup(plain.Close)
 	cert, roots, spki := certFor(t, siteNames)
+	r.cert = cert.Certificate[0]
 	secure := httptest.NewUnstartedServer(h)
 	secure.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	secure.EnableHTTP2 = true

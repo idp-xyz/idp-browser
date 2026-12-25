@@ -3,6 +3,7 @@
 package envcfg
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
@@ -116,6 +117,24 @@ func (r *Reader) Origins(name string) map[string]bool {
 			continue
 		}
 		out[f] = true
+	}
+	return out
+}
+
+// KeyHashes reads the SHA-256 hashes of public keys, in base64, comma-separated.
+func (r *Reader) KeyHashes(name string) []string {
+	v := os.Getenv(name)
+	if v == "" {
+		return nil
+	}
+	var out []string
+	for _, f := range strings.Split(v, ",") {
+		f = strings.TrimSpace(f)
+		if b, err := base64.StdEncoding.Strict().DecodeString(f); err != nil || len(b) != 32 {
+			r.fail(name, "%q is not the SHA-256 of a public key in base64", f)
+			return nil
+		}
+		out = append(out, f)
 	}
 	return out
 }
