@@ -273,7 +273,25 @@ tenants:
     dailySessions: 100               # 租户每天
     dailyBytes: 2147483648           # 租户每天，进出合计，会话结束时才计
     siteIntervalMs: 2000             # 对同一个网站两次加载之间至少隔多久，至多 10000；不够就等
+    forms: false                     # 智能体可以替成员填表单、成员在卡片上确认后提交（ADR D43 到 D47）。打开之前先看 3.1
+    sessionSubmissions: 10           # 一个会话至多提交几次；三个数都只在 forms 打开时有用，明确没发出去的不算
+    memberDailySubmissions: 20       # 一个成员每天（UTC）
+    dailySubmissions: 100            # 租户每天
 ```
+
+### 3.1 打开表单（`forms: true`）
+
+关着的时候（缺省）：`browser_form` 与 `browser_submit` 在工具清单里，调用都答 `forms_disabled`；快照与别的工具的答复同没有这个功能时逐字相同。打开的次序不能换，**租户的开关最后**：
+
+1. idp-host 的新版本（契约里 `browser_submit` 每次都要成员确认、参数逐字交给卡片；需要确认的工具与结果上限的名单里有这两个工具）。先于它打开，提交可能没有卡片。
+2. Workspace 的新版本（卡片会画 `fields`、`blank`、`preset`、`added`、`repeat`）。
+3. idp-browser：会话 Pod 与会话管理服务一起换（同一个镜像版本）。只换管理服务，旧的会话 Pod 不认识表单的消息，会话以 `pod_failed` 结束。
+4. 网关：给新工具授权、发布新的工具清单（工具的说明变了，`browser_open` 与服务的总说明也变了，网关锁着的摘要要重新审过）。
+5. 租户文件里 `forms: true`，重新应用。这会重启管理服务：所有会话结束，当天的配额与"今天发过什么"的记录清零。
+
+关掉：把 `forms` 改回 `false` 重新应用，别的不用动。
+
+**会话 Pod 要多几个**：打开表单的地方至少 4 个（`session-pods.yaml` 的 `replicas`，出厂是 2；`namespace.yaml` 里那个命名空间的配额是照这个数的两倍写的，要一起调）。有表单等着成员看的会话空闲 20 分钟才结束（别的 10 分钟），一直占着它的 Pod；提交过之后去别的网站要另开一个会话，旧的在新的开成之后才结束，那一刻要两个 Pod。没有空的就答 `capacity`，旧的会话留着。
 
 ## 4. Chromium 镜像
 
@@ -308,8 +326,8 @@ tenants:
 - renderer：JSON 日志，每个渲染一行 `render`（状态、请求数、拒绝数、字节、毫秒，**没有 URL**）；失败一行 `render refused or failed`（原因码与消息）。`caller assertion refused` 是被拒的请求，原因在 `why`，调用者看到的只有 401。
 - proxy：每个请求一行 `egress`：`render`（渲染 id）、`host`、`port`、`decision`（`allow`/`deny`）、`reason`、`bytes`、`ms`。**没有路径、查询串、请求体**（代码里没有这样的字段）。`reason`：`ok`，或 `no_credential` `unknown_render` `bad_token` `expired`（没有活的凭据，渲染 id 为空）、`port`、`bad_host`、`not_public`（地址不是公网）、`unresolved`、`limit_requests` `limit_bytes` `limit_response`、`deadline`、`upstream`。
 - proxy，浏览会话的行：同样的字段（`render` 是会话登记的 id），多 `session` 与 `tenant`（管理服务给的哈希）。多出的 `reason`：`window_closed`、`denied_host`、`limit_page_requests` `limit_page_bytes`（这一页不再有请求，会话还在）、`limit_session_requests` `limit_session_bytes`（会话结束了）、`limit_connections`（这个会话满 32 条）、`limit_all_connections`（全部会话满了）。带 `count` 的行是**汇总**：这么多个请求因为这个原因被拒，没有各自的行，主机为空；`window_closed` 的拒绝只有汇总，在下一次开窗口或会话结束时写。放行过、后来被窗口切断的隧道是 `decision: allow`、`reason: window_closed`，正常。
-- 会话管理服务：每次工具调用一行 `audit`：`tool`、`decision`（`allowed`、`refused` 是规则说不、`failed` 是没做成）、`reason`（`ok` 或原因码）、`ms`、`tenant`（租户 id，原样）、`caller`（租户与成员合起来的带密钥哈希）、`session`（会话标识的哈希，**与代理 `egress` 行里的 `session` 相同**）、`host`（只有主机名）。**没有**地址、路径、查询、编号、页面上的字、会话标识、成员。会话结束一行 `session ended`：`why`（`closed`、`idle`、`life`、`calls`、`replaced`、`not_opened`、`stopped`、`panic`、`pod_gone`：Pod 没了，或它的地址已经是另一个 Pod 的、`stranger`：Pod 自报了别的身份，或原因码）、`calls`、`seconds`、`bytes`。没带有效断言的调用是 `caller assertion refused`，对方看到 403。
-- 会话管理服务的 `/metrics`，都以 `idp_browser_sessions_` 开头：`calls_total{tool,outcome}`、`refused_total{reason}`（没做成的也在里面）、`live`、`pods{state}`（`fresh`、`claimed`、`ended`、`silent`：不答话；`stranger`：自报的身份与名单上的不同；`twice`：一个身份列了两次；每 15 秒看一次；Kubernetes 上只数在运行、就绪、不在终止的，接口不答时全是 0）、`pods_refused_total{reason}`（后两种，每看一次计一次）、`claims_total{outcome}`（`ok`、`failed`、`already_claimed`）、`already_claimed_total`、`windows_opened_total`、`budget_refused_total`、`ended_total{why}`、`panics_total`。Kubernetes 上还有：`cluster_api_up`（1：接口上一次照办了；0：没答、拒绝了，或还没问过）、`pods_not_ready`（现在不就绪、也还没到时间的会话 Pod）、`cluster_api_failures_total{call}`（`list`、`get`、`delete`）、`pods_deleted_total{reason}`（`used`：有过会话，或收到过认领；`before_start`：启动时就在的；`stranger`：自报别的身份；`not_ready`：迟迟不就绪）。
+- 会话管理服务：每次工具调用一行 `audit`：`tool`、`decision`（`allowed`、`refused` 是规则说不、`failed` 是没做成）、`reason`（`ok` 或原因码）、`ms`、`tenant`（租户 id，原样）、`caller`（租户与成员合起来的带密钥哈希）、`session`（会话标识的哈希，**与代理 `egress` 行里的 `session` 相同**）、`host`（只有主机名）。**没有**地址、路径、查询、编号、页面上的字、会话标识、成员。`browser_submit` 的行多四项：`sent`（`no`、`yes`，或 `unknown`：放出去了，没人知道到了没有）、`fields`（卡片上有值的字段数）、`bytes`（替成员写的字节数）、`content`（发往哪里、发了什么的带密钥哈希，**同一个成员同一天发同样的东西，哈希相同**；核对"是不是发了两次"用它）。表单被拒是 `decision: refused` 加原因码；网站答了、只是答的不能看（`204`、文件、`307`），仍是 `allowed`、`ok`、`sent: yes`。会话结束一行 `session ended`：`why`（`closed`、`idle`、`life`、`calls`、`replaced`、`not_opened`、`stopped`、`panic`、`pod_gone`：Pod 没了，或它的地址已经是另一个 Pod 的、`stranger`：Pod 自报了别的身份，或原因码）、`calls`、`seconds`、`bytes`。没带有效断言的调用是 `caller assertion refused`，对方看到 403。
+- 会话管理服务的 `/metrics`，都以 `idp_browser_sessions_` 开头：`calls_total{tool,outcome}`、`refused_total{reason}`（没做成的也在里面）、`live`、`pods{state}`（`fresh`、`claimed`、`ended`、`silent`：不答话；`stranger`：自报的身份与名单上的不同；`twice`：一个身份列了两次；每 15 秒看一次；Kubernetes 上只数在运行、就绪、不在终止的，接口不答时全是 0）、`pods_refused_total{reason}`（后两种，每看一次计一次）、`claims_total{outcome}`（`ok`、`failed`、`already_claimed`）、`already_claimed_total`、`windows_opened_total`、`budget_refused_total`、`ended_total{why}`、`panics_total`、`forms_total{outcome}`（两个表单工具的每次调用：`ready` 给出了参数、`incomplete` 还缺东西、`sent`，或原因码）。Kubernetes 上还有：`cluster_api_up`（1：接口上一次照办了；0：没答、拒绝了，或还没问过）、`pods_not_ready`（现在不就绪、也还没到时间的会话 Pod）、`cluster_api_failures_total{call}`（`list`、`get`、`delete`）、`pods_deleted_total{reason}`（`used`：有过会话，或收到过认领；`before_start`：启动时就在的；`stranger`：自报别的身份；`not_ready`：迟迟不就绪）。
 - 会话管理服务在 Kubernetes 上的日志：`a session pod was deleted`（`pod` 是 UID，`name`、`reason` 同上面的标签）；接口的失败是 `the session pods cannot be listed`、`a session pod was not deleted`、`a session pod was not taken away`，`err` 说是哪一个调用、答了什么。失败之后隔 1、2、4 秒……至多 30 秒再试，平时每 5 秒收拾一次。
 - 会话管理服务的告警建议（仓库里没有告警规则的对象，运维口 9595 只有 `observability` 命名空间到得了）：
 
@@ -326,8 +344,10 @@ tenants:
   | `refused_total{reason="capacity"}` 增加 | 会话 Pod 不够，或租户同时的会话满了，看日志的 `why` |
   | `refused_total{reason="unavailable"}` 增加 | 代理的管理口不通，或密钥不对 |
   | `panics_total > 0` | 程序的错误，日志里有 |
+  | `forms_total{outcome="sent_unknown"}` 增加 | 有表单放出去了，不知道到没到：成员已经被告知。偶尔一个是网站的事；接连几个看日志 `a call failed` 的 `why`：代理的窗口关不上、Pod 不按时答 |
+  | `forms_total{outcome="form_mismatch"}` 占比高 | 模型抄参数抄错（换了模型之后看这个），或有页面、有人在改卡片上的东西：没有一个发出去 |
 
-  表里的计数从启动起就有，值是 0，`increase()` 看得到第一次：`already_claimed_total`、`budget_refused_total`、`windows_opened_total`、`panics_total`，`pods_refused_total` 的两个原因，`claims_total` 的三个结果，`refused_total` 的 `capacity`、`unavailable`、`pod_failed`，`ended_total` 的 `pod_gone`、`stranger`；Kubernetes 上还有 `pods_deleted_total` 的四个原因与 `cluster_api_failures_total` 的三个调用。别的（`calls_total`、`refused_total` 与 `ended_total` 的其他标签）第一次发生时才出现，`increase()` 看不到那第一次，要用 `> 0` 或 `unless … offset` 补上。
+  表里的计数从启动起就有，值是 0，`increase()` 看得到第一次：`already_claimed_total`、`budget_refused_total`、`windows_opened_total`、`panics_total`，`pods_refused_total` 的两个原因，`claims_total` 的三个结果，`refused_total` 的 `capacity`、`unavailable`、`pod_failed`，`ended_total` 的 `pod_gone`、`stranger`，`forms_total` 的 `sent`、`sent_unknown`；Kubernetes 上还有 `pods_deleted_total` 的四个原因与 `cluster_api_failures_total` 的三个调用。别的（`calls_total`、`refused_total` 与 `ended_total` 的其他标签）第一次发生时才出现，`increase()` 看不到那第一次，要用 `> 0` 或 `unless … offset` 补上。
 - `/metrics`：renderer 的 `idp_browser_renders_total{outcome=...}`（`ok` 或原因码）、`_renders_active`、`_processes`、`_process_starts_total`、`_process_recycles_total`；proxy 的 `idp_browser_proxy_requests_total{decision}`、`_live_renders`，会话的 `_live_sessions`、`_session_windows_opened_total`、`_session_refused_while_closed_total`、`_session_ceilings_total{limit}`（`requests`、`bytes`；没有会话时都是 0）。告警建议：`render_failed` 占比、`not_public` 拒绝突增（页面在探测内网）、`render_busy`、进程换新速度。
 
 ## 7. 故障排查
@@ -394,6 +414,13 @@ tenants:
 | `session ended` 的 `why` 是 `stranger` | Pod 在会话中途自报了别的身份：当成被攻破了看。会话已经先结束，Pod 已经删掉 |
 | 会话无故 `session_ended`，`why` 是 `no window: no_such_session` | 代理重启过，会话的登记都没了 |
 | 会话无故 `session_ended`，`why` 是 `no window: limit_session_bytes` 等 | 这个会话的总量用完了（300 MiB、5,000 条） |
+| `forms_disabled` | 租户没有 `forms: true`（3.1） |
+| 网页上明明有表单，答 `form_scripted`、`form_unsupported`、`form_charset`、`form_insecure`、`off_site`、`form_captcha`、`form_refused` 或 `form_too_long` | 不是故障：这个表单不能替人填（README 的原因码表、ADR D44）。没有一样东西发出去，成员可以自己去填 |
+| `form_needs_own_session` | 这个会话到过两个网站。让智能体用 `browser_open` 在新会话里打开有表单的网站 |
+| `session_ending` | 会话剩下不到 16 分钟，成员来不及确认：开新的会话 |
+| `sent_unknown` | 放出去了，没有见到网站的回答。**不要让人再发一次**，先向网站问到没到。审计行的 `content` 相同的就是同一份内容 |
+| 提交之后跟随、后退、滚动都答 `after_form` | 设计如此（ADR D46）：用 `browser_navigate` 或新会话接着读 |
+| 提交之后去别的网站答 `capacity` | 要另一个会话 Pod，而没有空的：多加几个（3.1） |
 | `quota_exceeded`，而成员说没用几次 | 打不开的地址也算一个会话；每个会话开着 300 MiB 上限，代理说不出用量的按上限算（日志 `the proxy does not say what a session used`） |
 
 ### 7.1 用真实网页冒烟：`make smoke-real`

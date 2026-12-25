@@ -6,6 +6,8 @@
 #     7b0c0a52-0000-0000-0000-000000000000:
 #       enabled: true
 #       denyHosts: ["intranet.example.com", "*.intranet.example.com"]
+#       forms: true                   # agents may fill in forms, and send them when the member has confirmed every value. Off by default, and
+#                                     # the last step of several: docs/RUNBOOK.md 3.1 has them, and why it takes four session pods or more
 #
 # Then apply again with `kubectl apply -k`: the ConfigMap's name changes with its content and the pod is replaced, which is how the file is
 # read (once, at start). That ends every browsing session and forgets the quotas of the day.

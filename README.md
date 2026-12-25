@@ -44,8 +44,21 @@ Failure: `{"error": {"code": "<reason code>", "message": "..."}}` with 400 `inva
 | `browser_link` | `session`, `ref` | the address behind a ref | | | none |
 | `browser_extract` | `session`, `offset`? | the main text as one citation, in pieces of 12 KiB as idp-web's `web_fetch` (`outputSchema`, `start`, `end`, `total`, `nextOffset`); every call reads the page again | | | none |
 | `browser_close` | `session` | the end | | | none |
+| `browser_form` | `session`, `form`, `button`?, `values`? | what a form has and what would be sent; when nothing is missing, the exact arguments for `browser_submit` | | | none |
+| `browser_submit` | what `browser_form` gave, all of it | sends the form, once, and shows the website's answer | yes, every value | yes, no charge | new page |
 
-"Member confirms" is idp-host's doing (`confirmTools`): this service opens what it is asked to. One confirmation covers 30 page-visible actions and 240 bits, charged before anything is sent and whatever comes of it. A page and an extract have to be on the website the member confirmed (`pod_failed` otherwise). A call begins nothing new after 50 s, or when its caller has gone; what it has begun it finishes. `readOnlyHint` is on `browser_snapshot`, `browser_link` and `browser_extract` only, `openWorldHint` on all.
+"Member confirms" is idp-host's doing (`confirmTools`): this service opens what it is asked to. One confirmation covers 30 page-visible actions and 240 bits, charged before anything is sent and whatever comes of it. A page and an extract have to be on the website the member confirmed (`pod_failed` otherwise). A call begins nothing new after 50 s, or when its caller has gone; what it has begun it finishes. `readOnlyHint` is on `browser_snapshot`, `browser_link`, `browser_extract` and `browser_form` only, `destructiveHint` on `browser_submit`, `openWorldHint` on all.
+
+**Forms** (ADR-0001 D43 to D47) are for tenants that have `forms: true`; for the others both tools answer `forms_disabled` and no other answer says that there are any. A snapshot then has a line `[f1] form "Inquiry" (5 fields)` where a form begins. `browser_form` changes nothing on the page. What it gives as arguments is what the member is shown, and `browser_submit` makes the same arguments again from the form as the pod read it: anything that is not the same as a whole is `form_mismatch`, and nothing is sent. So the arguments are the card, and the card is what goes out:
+
+```
+{"session":"0123456789abcdef0123456789abcdef","page":"https://shop.example/inquiry","url":"https://shop.example/send","form":"f1","method":"POST","title":"Inquiry",
+ "button":{"field":"f1.b1","label":"Send","sends":"action=quote"},
+ "fields":[{"field":"f1.1","label":"Name","kind":"text","value":"Li"},{"field":"f1.2","label":"Material","kind":"choice","value":"Raw cotton","sends":"3"},{"field":"f1.4","label":"I agree","kind":"tick","sends":"on"}],
+ "blank":["Fax"],"preset":[{"label":"Plan","kind":"choice","value":"Basic","sends":"b"}],"added":[{"name":"token","length":64}],"repeat":"answered"}
+```
+
+It is one line. `fields` go out with a value, `blank` go out empty, `preset` the page has chosen where nobody can see it, `added` are its hidden values (or how long one is). Absent when there is nothing to say: `title`, `button`, `blank`, `blankMore` (how many more there are), `preset`, `added`, `addedMore`, `repeat` (this member has sent the same today, and it was `answered`, or that is `unknown`). `sends` is there where the website gets something else than what is displayed. Of a GET, `url` is without the query, which the fields make. Square brackets inside the strings are written `\u005b` and `\u005d`.
 
 A **snapshot** is written here, not by the page: every string of the page stands on one line between quotation marks, with its own quotation marks as `'` and its square brackets as `⟦ ⟧`, so a line, a note, a frame or an `[e12]` is always the manager's. Host names stand between quotation marks too: the page chooses where it leads.
 
@@ -74,6 +87,11 @@ Every result but `browser_extract`'s has `structuredContent: {"citations": []}`.
 | `off_site` (names the host), `downgrade`, `bad_address` (has the form to ask for, where there is one), `not_allowed`, `denied_host`, `robots_disallowed`, `robots_unreachable` | the address may not be opened, or not this way |
 | `stale_ref`, `no_such_ref`, `no_such_part`, `no_page`, `no_previous` | take a new snapshot; nothing is open; nothing to go back to |
 | `not_a_page`, `load_failed`, `load_timeout`, `page_stuck` | the page did not come, or cannot be read; the session goes on |
+| `forms_disabled`, `no_such_form`, `form_refused` (a password, a card or a file is required), `form_captcha`, `form_unsupported`, `form_charset`, `form_insecure`, `form_scripted`, `form_too_long`; `off_site` too | this form is not filled in here, and nothing was sent |
+| `form_needs_own_session`, `session_ending` | not in this session: it was on two websites, or has less than 16 minutes left |
+| `form_mismatch` (has the right arguments) | not what `browser_form` gave: nothing was sent |
+| `sent_unknown` | the form was let go, and nobody knows whether it has arrived. Never to be sent again without the member |
+| `after_form` | a form was sent by POST in this session: no `browser_follow`, `browser_scroll` or `browser_back` any more |
 | `pod_failed`, `unavailable`, `internal` | the browser of the session failed; the proxy cannot be used; a mistake here. The session has ended |
 
 A failed `browser_open` leaves no session, whatever the code. Settings, the tenants file and the audit line: `docs/RUNBOOK.md`.
