@@ -101,6 +101,7 @@ type session struct {
 	at, host      string
 	actions, bits int // used up since the member's last confirmation
 	shown         *snapshot
+	forms         map[string]*read // of the page that is open, by their numbers
 }
 
 // lease is one pod for one session: the pod, the registration at the proxy that was made for it, and what the session is called

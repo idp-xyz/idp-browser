@@ -132,6 +132,7 @@ func TestTheToolsAreDeclaredAsTheHostReadsThem(t *testing.T) {
 		"browser_open": {[]string{"url"}, false}, "browser_navigate": {[]string{"session", "url"}, false}, "browser_follow": {[]string{"ref", "session"}, false},
 		"browser_scroll": {[]string{"session"}, false}, "browser_back": {[]string{"session"}, false}, "browser_snapshot": {[]string{"part", "session"}, true},
 		"browser_link": {[]string{"ref", "session"}, true}, "browser_extract": {[]string{"offset", "session"}, true}, "browser_close": {[]string{"session"}, false},
+		"browser_form": {[]string{"button", "form", "session", "values"}, true},
 	}
 	if len(m.Result.Tools) != len(want) {
 		t.Errorf("%d tools", len(m.Result.Tools))
@@ -158,6 +159,9 @@ func TestTheToolsAreDeclaredAsTheHostReadsThem(t *testing.T) {
 			if strings.Contains(tool.Description, sentence) != (says[tool.Name] == sentence) {
 				t.Errorf("%s: %q", tool.Name, tool.Description)
 			}
+		}
+		if strings.Contains(tool.Description, formTells) != (tool.Name == "browser_form") {
+			t.Errorf("%s: %q", tool.Name, tool.Description)
 		}
 		if tool.Description == "" || slices.Contains(tool.InputSchema.Required, "part") || slices.Contains(tool.InputSchema.Required, "offset") {
 			t.Errorf("%s: %+v", tool.Name, tool)
@@ -1300,6 +1304,11 @@ func TestTheOtherResultsCarryAnEmptyListOfCitationsAndTheErrorsACode(t *testing.
 	for from, c := range ofPod {
 		if _, ok := said[c]; !ok {
 			t.Errorf("%s of a pod has no sentence", from)
+		}
+	}
+	for from, c := range ofForm {
+		if _, ok := said[c]; !ok {
+			t.Errorf("%s of a pod has no sentence for a form", from)
 		}
 	}
 }

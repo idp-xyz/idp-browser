@@ -76,7 +76,7 @@ func (m *Manager) formAddress(s *session, page, raw string) (string, string, err
 	case err != nil:
 		return "", "", no(cNotAllowed)
 	case confirm.SiteOf(to) != confirm.SiteOf(from):
-		return "", "", &failure{code: cOffSite, host: to.Host}
+		return "", "", &failure{code: cOffSite, host: to.Host, instead: formOffSite}
 	case from.Scheme != "https" || to.Scheme != "https":
 		return "", "", no(cFormInsecure)
 	}

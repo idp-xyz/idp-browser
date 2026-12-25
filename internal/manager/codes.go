@@ -45,6 +45,8 @@ const (
 	cInternal   code = "internal"
 
 	// of the two tools for forms (platform design browser-forms-design.md 3)
+	cFormsOff        code = "forms_disabled"
+	cNoForm          code = "no_such_form"
 	cFormRefused     code = "form_refused"
 	cFormCaptcha     code = "form_captcha"
 	cFormUnsupported code = "form_unsupported"
@@ -91,6 +93,8 @@ var said = map[code]struct {
 	cProxy:      {text: "Browsing is not available just now. Try again later, or answer with what you have.", failed: true},
 	cInternal:   {text: "The browser tool failed to complete the request.", failed: true},
 
+	cFormsOff:        {text: "Filling in forms is not enabled for this organisation. Reading is: tell the member what the page says, and give them its address if they want to fill in the form themselves."},
+	cNoForm:          {text: "The page has no form with this number. Take a new snapshot with browser_snapshot: it lists the forms as [f1], [f2], ..., and only those can be filled in."},
 	cFormRefused:     {text: "This form cannot be sent without something that is never filled in here: a password, the number or code of a payment card, a code sent by message, or a file. Do not ask the member for it: give them the address of the page, so that they can fill in the form themselves."},
 	cFormCaptcha:     {text: "This form asks for a captcha to be solved, so the website would not accept it from here. Give the member the address of the page, so that they can fill in the form themselves."},
 	cFormUnsupported: {text: "This form is made in a way that cannot be sent from here. Give the member the address of the page, so that they can fill in the form themselves."},
@@ -108,6 +112,7 @@ type failure struct {
 	over    bool   // the session is of no more use, and ends
 	taken   bool   // the pod says that somebody has claimed it before
 	why     string // for the log: never a string of a page or of a pod
+	instead string // a sentence of this program in the place of the code's own
 }
 
 func (f *failure) Error() string { return string(f.code) + ": " + f.why }
@@ -124,12 +129,20 @@ func asFailure(err error) *failure {
 }
 
 func (f *failure) result() mcp.Result {
-	host, address := hostOr(f.host, "another website"), ""
+	host, address, text := hostOr(f.host, "another website"), "", said[f.code].text
+	if f.instead != "" {
+		text = f.instead
+	}
 	if f.address != "" {
 		address = " Ask for this form instead:\n" + f.address
 	}
-	return mcp.Result{Text: strings.NewReplacer("%HOST%", host, "%ADDRESS%", address).Replace(said[f.code].text), IsError: true,
+	return mcp.Result{Text: strings.NewReplacer("%HOST%", host, "%ADDRESS%", address).Replace(text), IsError: true,
 		Structured: map[string]any{"errorCode": string(f.code)}}
+}
+
+// ofForm is what a refusal of the two messages about forms is, where it is not what ofPod says, or not there.
+var ofForm = map[wire.Code]code{
+	wire.NoSuchRef: cNoForm, wire.FormUnsupported: cFormUnsupported, wire.FormCharset: cFormCharset, wire.FormInsecure: cFormInsecure, wire.FormTooLong: cFormTooLong,
 }
 
 // ofPod is what a refusal of a pod is for the model. Every code of a page or an address is here; whatever else a pod says to a

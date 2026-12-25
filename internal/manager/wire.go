@@ -126,6 +126,9 @@ func (m *Manager) tell(ctx context.Context, l *lease, path string, in, out any, 
 		return &failure{code: cPodFailed, over: true, taken: c == wire.AlreadyClaimed, why: string(c)}
 	}
 	to, known := ofPod[c]
+	if form, ok := ofForm[c]; ok && (path == wire.PathForm || path == wire.PathSubmit) {
+		to, known = form, true
+	}
 	if !known || wire.HTTPStatus(c) != status {
 		return broken("a refusal it has no reason for") // its word is not repeated, not even in the log
 	}
