@@ -20,7 +20,7 @@ var readScript string
 
 // caps are what read.js keeps to; build applies the ones of the wire once more, because the script runs in the page's process.
 var caps = obj{"items": wire.MaxItems, "bytes": wire.MaxText, "nodes": wire.MaxNodes, "long": wire.MaxLong, "short": wire.MaxShort,
-	"url": addr.MaxURL, "ms": 1500, "html": 256 << 10}
+	"url": addr.MaxURL, "ms": 1500, "html": 256 << 10, "forms": wire.MaxForms, "controls": wire.MaxControls, "form": wire.MaxForm, "deep": 100}
 
 // reading is what read.js returns.
 type reading struct {
@@ -43,14 +43,31 @@ type piece struct {
 	Line  int    `json:"l"` // it begins a line, a row, a cell
 	Row   int    `json:"w"`
 	Cell  int    `json:"c"`
+	// of a form: its number, and how many of its fields can be seen
+	Form   int `json:"f"`
+	Fields int `json:"n"`
 }
 
 const attempts = 6
 
-// read reads the document that the main frame has committed and hands it to take, with mu held and the generation it belongs
-// to as the current one. The address is asked of the browser process before and after, and has to be in the confirmed site both
-// times; what is outside is replaced by a blank page.
+// read reads the document that the main frame has committed and hands it to take, as steady does.
 func (b *browser) read(ctx context.Context, mode string, take func(*reading, target)) *refusal {
+	var r *reading
+	return b.steady(ctx, func(t *tab) (string, error) {
+		r = &reading{}
+		var text string
+		if err := b.run(ctx, t, pageScript, &text, mode, caps); err != nil {
+			return "", err
+		}
+		err := json.Unmarshal([]byte(text), r)
+		return r.URL, err
+	}, func(at target) { take(r, at) })
+}
+
+// steady asks something of the document that the main frame has committed, and calls take when it was that document all the while, with mu held and the
+// generation it belongs to as the current one. ask returns the address the document says it has. The browser process is asked for it before and after,
+// and it has to be in the confirmed site both times; what is outside is replaced by a blank page.
+func (b *browser) steady(ctx context.Context, ask func(*tab) (string, error), take func(target)) *refusal {
 	for try := 1; ; try++ {
 		t, d, no := b.readable()
 		if no != nil {
@@ -63,12 +80,7 @@ func (b *browser) read(ctx context.Context, mode string, take func(*reading, tar
 				return no
 			}
 		}
-		r := &reading{}
-		var text string
-		err := b.run(ctx, t, readScript, &text, mode, caps)
-		if err == nil {
-			err = json.Unmarshal([]byte(text), r)
-		}
+		says, err := ask(t)
 		var at string
 		if err == nil {
 			at, err = b.committed(ctx, t)
@@ -81,8 +93,8 @@ func (b *browser) read(ctx context.Context, mode string, take func(*reading, tar
 				return no
 			}
 			b.mu.Lock()
-			if t.doc.loader == d.loader && (r.URL == at || try == attempts) { // a page may go on changing its address; the document is the same
-				take(r, to)
+			if t.doc.loader == d.loader && (says == at || try == attempts) { // a page may go on changing its address; the document is the same
+				take(to)
 				b.mu.Unlock()
 				return nil
 			}
@@ -110,8 +122,15 @@ func (b *browser) inside(at string) (target, *refusal) {
 func (b *browser) page(r *reading, at target) *wire.Page {
 	p := &wire.Page{URL: at.URL(), Title: clean(r.Title, wire.MaxShort), Status: r.Status, Generation: b.gen, Items: []wire.Item{}}
 	w := newWriter(r.Cut)
-	size := 0
+	size, forms := 0, 0
 	for _, x := range r.Items {
+		if x.Role == "form" { // beside the others: the page is cut where it was cut before there were any
+			if x.Form >= 1 && x.Form <= wire.MaxForms && forms < wire.MaxForms {
+				forms++
+				p.Items = append(p.Items, wire.Item{Role: x.Role, Text: clean(x.Text, wire.MaxShort), Ref: fmt.Sprintf("f%d", x.Form), Fields: max(0, x.Fields)})
+			}
+			continue
+		}
 		it := wire.Item{Role: x.Role, Cut: x.Cut != 0}
 		long := wire.MaxShort
 		switch x.Role {
@@ -144,7 +163,7 @@ func (b *browser) page(r *reading, at target) *wire.Page {
 				continue
 			}
 		}
-		if size += len(it.Text) + len(it.Host); size > wire.MaxText || len(p.Items) >= wire.MaxItems {
+		if size += len(it.Text) + len(it.Host); size > wire.MaxText || len(p.Items)-forms >= wire.MaxItems {
 			w.mark("text")
 			break
 		}
@@ -190,7 +209,7 @@ type writer struct{ cut []string }
 func newWriter(from []string) *writer {
 	w := &writer{}
 	for _, c := range from {
-		if slices.Contains([]string{"items", "text", "nodes", "time"}, c) {
+		if slices.Contains([]string{"items", "text", "nodes", "time", "forms"}, c) {
 			w.mark(c)
 		}
 	}

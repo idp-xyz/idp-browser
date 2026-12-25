@@ -66,12 +66,14 @@ type srig struct {
 	mu   sync.Mutex
 	hits []string // "GET host/path?query", as they came
 	seen []http.Header
+	got  []string // the bodies
 }
 
 type sopts struct {
 	cfg    func(*session.Config)
 	limits func(*wire.Claim)
 	fresh  bool // do not claim
+	http1  bool // the secure origin speaks HTTP/1.1 only
 }
 
 // certFor makes a self-signed certificate for the names; Chromium trusts its key, and the pod's fetch of robots.txt its
@@ -100,10 +102,13 @@ func newSession(t *testing.T, o sopts) *srig {
 	r := &srig{t: t, mux: http.NewServeMux(), audit: &capture{}, id: "pod-" + rand.Text(), sid: hexes(16), reg: hexes(16), token: hexes(32)}
 	h := http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		host, _, _ := net.SplitHostPort(q.Host)
+		body, _ := io.ReadAll(q.Body)
 		r.mu.Lock()
 		r.hits = append(r.hits, q.Method+" "+host+q.URL.RequestURI())
 		r.seen = append(r.seen, q.Header.Clone())
+		r.got = append(r.got, string(body))
 		r.mu.Unlock()
+		q.Body = io.NopCloser(bytes.NewReader(body))
 		r.mux.ServeHTTP(w, q)
 	})
 	plain := httptest.NewServer(h)
@@ -112,7 +117,7 @@ func newSession(t *testing.T, o sopts) *srig {
 	r.cert = cert.Certificate[0]
 	secure := httptest.NewUnstartedServer(h)
 	secure.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
-	secure.EnableHTTP2 = true
+	secure.EnableHTTP2 = !o.http1
 	secure.StartTLS()
 	t.Cleanup(secure.Close)
 	_, r.http, _ = net.SplitHostPort(strings.TrimPrefix(plain.URL, "http://"))
@@ -238,7 +243,7 @@ func (r *srig) sign(path string, body []byte) string {
 func (r *srig) send(path string, v any) (int, []byte) {
 	r.t.Helper()
 	body, _ := json.Marshal(v)
-	loads := slices.Contains([]string{wire.PathOpen, wire.PathNavigate, wire.PathFollow, wire.PathBack, wire.PathScroll}, path)
+	loads := slices.Contains([]string{wire.PathOpen, wire.PathNavigate, wire.PathFollow, wire.PathBack, wire.PathScroll, wire.PathSubmit}, path)
 	if loads && !r.hold {
 		r.open()
 		defer r.shut()

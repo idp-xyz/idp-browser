@@ -766,16 +766,25 @@ func (m *Manager) checkPage(s *session, p *wire.Page, ok []string) error {
 		return bad("no generation")
 	case p.Refs < 0 || p.Refs > wire.MaxRefs:
 		return bad("too many refs")
-	case len(p.Items) > wire.MaxItems:
-		return bad("too many items")
 	}
+	forms := 0
 	for _, it := range p.Items {
+		if it.Role == "form" { // beside the others, and in no text yet (write)
+			if !formShape.MatchString(it.Ref) || it.Fields < 0 {
+				return bad("a form that is none")
+			}
+			forms++
+			continue
+		}
 		if !roles[it.Role] {
 			return bad("an item of no known kind")
 		}
 		if it.Ref != "" && (it.Role != "link" || refNumber(it.Ref) < 1 || refNumber(it.Ref) > p.Refs) {
 			return bad("a ref that is none")
 		}
+	}
+	if forms > wire.MaxForms || len(p.Items)-forms > wire.MaxItems {
+		return bad("too many items")
 	}
 	s.host, s.at = at.Host, confirm.SiteOf(at)
 	return nil

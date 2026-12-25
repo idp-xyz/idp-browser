@@ -109,11 +109,14 @@ func (p *Pod) within(ctx context.Context, to target, back bool) (any, error) {
 func (p *Pod) load(ctx context.Context, to target, back bool) (any, error) {
 	early, cancel := context.WithTimeout(ctx, loadTime(ctx))
 	defer cancel()
-	same, no := p.b.goTo(early, to)
+	p.b.mu.Lock()
+	p.b.sending = nil
+	p.b.mu.Unlock()
+	same, no := p.b.goTo(early, to, "")
 	if no != nil {
 		return nil, no
 	}
-	return p.show(ctx, early, back, same)
+	return pageOr(p.show(ctx, early, back, same))
 }
 
 // loadTime is how much of an action may be spent on loading: the page has still to be read.
@@ -141,11 +144,11 @@ func (p *Pod) scroll(ctx context.Context, body []byte) (any, error) {
 	if err := p.b.run(early, t, bottom, nil); err != nil {
 		return nil, wire.PageStuck
 	}
-	return p.show(ctx, early, false, false)
+	return pageOr(p.show(ctx, early, false, false))
 }
 
 // show waits for the page to settle and answers with it.
-func (p *Pod) show(ctx, early context.Context, back, same bool) (any, error) {
+func (p *Pod) show(ctx, early context.Context, back, same bool) (*wire.Page, *refusal) {
 	settled := p.b.settled(early)
 	p.b.finish() // before it is read: what is read then is what the model will work with
 	pg, no := p.look(ctx, back)
@@ -153,6 +156,14 @@ func (p *Pod) show(ctx, early context.Context, back, same bool) (any, error) {
 		return nil, no
 	}
 	pg.PageVisible, pg.SameDocument, pg.Settled = true, same, settled
+	return pg, nil
+}
+
+// pageOr is a page, or why there is none, as an action returns them: a *refusal that is nil would be an error that is not.
+func pageOr(pg *wire.Page, no *refusal) (any, error) {
+	if no != nil {
+		return nil, no
+	}
 	return pg, nil
 }
 
@@ -170,9 +181,9 @@ func (p *Pod) look(ctx context.Context, back bool) (*wire.Page, *refusal) {
 			if back {
 				b.previous = b.previous[:max(0, len(b.previous)-1)]
 			} else if b.shown.loader != "" {
-				b.keep(b.shown.at)
+				b.keep(b.shown)
 			}
-			b.shown = page{loader: t.doc.loader, at: loaded}
+			b.shown = page{loader: t.doc.loader, at: loaded, answer: t.doc.answer}
 		}
 		pg = b.page(r, at)
 		pg.PopupsClosed = b.popups
@@ -192,11 +203,7 @@ func (p *Pod) snapshot(ctx context.Context, body []byte) (any, error) {
 	if err := wire.DecodeStrictly(body, &wire.Empty{}); err != nil {
 		return nil, err
 	}
-	pg, no := p.look(ctx, false)
-	if no != nil {
-		return nil, no
-	}
-	return pg, nil
+	return pageOr(p.look(ctx, false))
 }
 
 // link says where a ref leads. Nobody is asked: the address was recorded with the snapshot.

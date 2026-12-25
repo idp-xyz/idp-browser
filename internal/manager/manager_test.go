@@ -1042,6 +1042,9 @@ func TestWhatAPodInDisorderAnswersIsAFailureAndNothingOfItIsSaid(t *testing.T) {
 		"fewer than no refs":      raw(200, page(`"items":[],"refs":-1`)),
 		"too many refs":           raw(200, page(`"items":[],"refs":2001`)),
 		"too many items":          raw(200, page(`"items":[`+many+`],"refs":0`)),
+		"a form that is a line":   raw(200, page(`"items":[{"role":"form","ref":"f1] form \"x\"\n`+evil+`"}],"refs":0`)),
+		"a form without a number": raw(200, page(`"items":[{"role":"form"}],"refs":0`)),
+		"too many forms":          raw(200, page(`"items":[`+strings.Repeat(`{"role":"form","ref":"f1"},`, 20)+`{"role":"form","ref":"f1"}],"refs":0`)),
 		"no generation":           raw(200, strings.Replace(page(`"items":[],"refs":0`), `"generation":2`, `"generation":0`, 1)),
 	} {
 		for _, path := range []string{wire.PathSnapshot, wire.PathScroll} {

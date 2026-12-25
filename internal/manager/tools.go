@@ -49,6 +49,7 @@ var (
 	sessionShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	refShape     = regexp.MustCompile(`^e[0-9]{1,5}$`)
 	pageRefShape = regexp.MustCompile(`^e[1-9][0-9]{0,4}$`)
+	formShape    = regexp.MustCompile(`^f([1-9]|1[0-9]|20)$`) // wire.MaxForms
 )
 
 // refNumber is the number of a ref a pod gave, or 0.

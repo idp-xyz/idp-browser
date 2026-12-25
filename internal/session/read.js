@@ -3,7 +3,7 @@
 // changed or asked for anything. The document itself is shared, and a page can hide a node's properties behind the names of
 // its form fields and images (DOM clobbering), so every property is read through the getter of its prototype, never as
 // node.name. The caps are kept here, in the page's own process: what is over them never leaves it.
-(mode, caps) => {
+(mode, caps, forms) => {
   const getter = (proto, name) => { const g = Object.getOwnPropertyDescriptor(proto, name).get; return (o) => g.call(o); };
   const nodeType = getter(Node.prototype, 'nodeType'), firstChild = getter(Node.prototype, 'firstChild');
   const nextSibling = getter(Node.prototype, 'nextSibling'), data = getter(CharacterData.prototype, 'data');
@@ -43,6 +43,7 @@
 
   // text: collected into buf, and from there into items; inside a link or a button into that one's name
   let buf = '', named = null, heading = 0;
+  const found = []; // the forms, and before which item each begins; they are no items while the page is walked, so nothing else changes by them
   const flush = () => {
     let s = tidy(buf).trim();
     buf = '';
@@ -89,6 +90,8 @@
     if (html && name === 'br') { breakLine(); return; }
     if (html && name === 'area') { if (attr(n, 'href') !== null) { flush(); put({r: 'link', u: web(areaHref(n))}, label(n, 'alt', 'aria-label', 'title')); } return; }
     const st = styleOf(n);
+    // The parser leaves a form between the parts of a table empty, and the browser does not show it; its fields are in the cells.
+    if (html && name === 'form' && mode === 'page' && found.length < 200 && (st.display !== 'none' || Element.prototype.matches.call(n, ':is(table, thead, tbody, tfoot, tr) > form'))) found.push([n, items.length]);
     if (st.display === 'none') return;
     const vis = st.visibility === 'visible', pre = st.whiteSpaceCollapse === 'preserve' || st.whiteSpaceCollapse === 'preserve-breaks';
     if (mode === 'main' && (ASIDE.has(name) || ASIDE_ROLE.has(attr(n, 'role')))) return;
@@ -185,6 +188,8 @@
     }
   }
   if (top) walk(top);
+  const numbered = found.map(([e, at]) => [forms.number(e), at]);
+  for (const [form, at] of numbered.reverse()) if (form) items.splice(at, 0, form); else cut.add('forms');
   const nav = performance.getEntriesByType('navigation')[0];
   const out = {url: getter(Document.prototype, 'URL')(document), title: short(getter(Document.prototype, 'title')(document))[0],
     status: nav ? nav.responseStatus || 0 : 0, items, cut: [...cut]};

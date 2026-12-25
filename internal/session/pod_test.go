@@ -134,6 +134,9 @@ func TestEveryMessageThatLoadsIsVisibleToThePage(t *testing.T) {
 		{wire.PathLink, `{"ref":"e1","generation":9}`, wire.StaleRef, false},
 		{wire.PathExtract, `{}`, wire.NoPage, false},
 		{wire.PathStatus, `{"x":1}`, wire.BadRequest, false},
+		{wire.PathForm, `{"form":"f1","generation":1}`, wire.StaleRef, false}, // to read one is not
+		{wire.PathForm, `{"form":"e1","generation":1}`, wire.BadRequest, false},
+		{wire.PathSubmit, `{"form":"f1","digest":"d","button":"f1.b1","values":[]}`, wire.StaleRef, true},
 	} {
 		if _, no, _ := p.say(s, c.path, c.body); no.Code != c.want || no.PageVisible != c.visible {
 			t.Errorf("%s %s: %+v, want %s, visible %v", c.path, c.body, no, c.want, c.visible)

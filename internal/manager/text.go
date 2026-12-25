@@ -42,7 +42,9 @@ func write(session string, p *wire.Page, notes ...string) *snapshot {
 	for _, n := range append(notes, happened(p)...) {
 		head += "Note: " + n + "\n"
 	}
-	if len(p.Items) == 0 {
+	// That a page has forms is for the tools that work with one. Nobody has those yet, and the text says nothing of it.
+	items := slices.DeleteFunc(slices.Clone(p.Items), func(it wire.Item) bool { return it.Role == "form" })
+	if len(items) == 0 {
 		head += "(nothing to read on this page)\n"
 	}
 
@@ -53,7 +55,7 @@ func write(session string, p *wire.Page, notes ...string) *snapshot {
 	var bodies []string
 	var b strings.Builder
 	refs := 0
-	for _, it := range p.Items {
+	for _, it := range items {
 		l := line(it) + "\n"
 		if b.Len() > 0 && b.Len()+len(l) > room || it.Ref != "" && refs == partRefs {
 			bodies = append(bodies, b.String())

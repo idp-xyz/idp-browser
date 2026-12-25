@@ -3,6 +3,7 @@ package manager
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -88,6 +89,43 @@ End of part 1 of 1. There is no other part.`
 		t.Errorf("%+v", s)
 	}
 	onlyOurs(t, "a page", s.parts[0])
+}
+
+// The pod says where the forms of a page are; the text is what it was without them, to the byte, whatever else the page has.
+func TestTheTextSaysNothingOfForms(t *testing.T) {
+	full := make([]wire.Item, wire.MaxItems)
+	for i := range full {
+		full[i] = wire.Item{Role: "link", Text: strings.Repeat("a", i%200), Ref: fmt.Sprintf("e%d", i%wire.MaxRefs+1)}
+	}
+	for name, items := range map[string][]wire.Item{
+		"a page":           {{Role: "heading", Text: "Contact", Level: 1}, {Role: "input", Text: "Name", Kind: "text"}, {Role: "link", Text: "x", Ref: "e1"}, {Role: "button", Text: "Send"}},
+		"nothing else":     nil,
+		"all it can have":  full,
+		"a page of refs":   full[:partRefs+1],
+		"exactly one part": full[:partRefs],
+	} {
+		var with []wire.Item
+		for i := range max(len(items), wire.MaxForms) {
+			if i < wire.MaxForms {
+				with = append(with, wire.Item{Role: "form", Text: "a form [f1]", Ref: fmt.Sprintf("f%d", i+1), Fields: i})
+			}
+			if i < len(items) {
+				with = append(with, items[i])
+			}
+		}
+		p, q := pageOf(items...), pageOf(with...)
+		p.Cut, q.Cut = []string{"items"}, []string{"forms", "items"}
+		p.Refs, q.Refs = wire.MaxRefs, wire.MaxRefs
+		if err := (&Manager{}).checkPage(&session{}, q, []string{"alpha.test"}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if a, b := write(anID, p), write(anID, q); !slices.Equal(a.parts, b.parts) || a.refs != b.refs {
+			t.Errorf("%s: got\n%.2000s\nwant\n%.2000s", name, b.parts, a.parts)
+		}
+		if len(with) != len(q.Items) {
+			t.Errorf("%s: the page itself was changed", name)
+		}
+	}
 }
 
 func TestASnapshotSaysWhatHappened(t *testing.T) {

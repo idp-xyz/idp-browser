@@ -1,7 +1,8 @@
 // Package session is a session pod: one process with one headless Chromium for one browsing session, which does what the
 // session manager tells it, step by step (layer 2, batch L2-2; platform design docs/adr/browser-layer2-design.md, ADR-0001 D20
 // to D26). It reads pages: it opens an address a member has confirmed, says what is there, follows the links that were really
-// there, goes back. It does not click, type or submit.
+// there, goes back. It reads a form, and sends one that a member has filled in and agreed to (batch Wb-1, docs/adr/browser-forms-design.md there,
+// D41): by a request of its own, not in the page. It does not click or type.
 //
 // The page is hostile, and so may be the model that has read it. What holds is that the browser goes to no address the model
 // wrote unless the member confirmed it, and that everything else stays in the site the member confirmed (rule.go). What this
@@ -172,16 +173,26 @@ func (p *Pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	v, visible, err := p.serve(r)
+	v, visible, begun, err := p.serve(r)
 	code := wire.Code("ok")
 	if err != nil {
 		no := p.problem(err)
 		no.PageVisible = visible
+		if r.URL.Path == wire.PathSubmit && no.Sent == "" {
+			no.Sent = unsaid(begun, no.Code)
+		}
 		code = no.Code
 		p.answer(w, wire.HTTPStatus(no.Code), wire.Failure{Error: no})
 	} else if !p.answer(w, http.StatusOK, v) {
 		code = wire.TooLarge
-		p.answer(w, wire.HTTPStatus(code), wire.Failure{Error: wire.Problem{Code: code, PageVisible: visible}})
+		no := wire.Problem{Code: code, PageVisible: visible}
+		if pg, ok := v.(*wire.Page); ok {
+			no.Sent = pg.Sent
+		}
+		if r.URL.Path == wire.PathSubmit && no.Sent == "" {
+			no.Sent = wire.SentUnknown
+		}
+		p.answer(w, wire.HTTPStatus(code), wire.Failure{Error: no})
 	}
 	path := r.URL.Path
 	if _, known := messages[path]; !known {
@@ -204,7 +215,7 @@ func (p *Pod) problem(err error) wire.Problem {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state == wire.Ended && out.Code != wire.ClaimFailed && wire.HTTPStatus(out.Code) != http.StatusUnauthorized { // whatever it was doing, that is why it failed
-		out = wire.Problem{Code: wire.SessionEnded, Ended: p.ended}
+		out = wire.Problem{Code: wire.SessionEnded, Ended: p.ended, Sent: out.Sent, Status: out.Status}
 	}
 	return out
 }
@@ -252,21 +263,28 @@ var messages = map[string]message{
 	wire.PathSnapshot: {false, action(false, (*Pod).snapshot)},
 	wire.PathLink:     {false, action(false, (*Pod).link)},
 	wire.PathExtract:  {false, action(false, (*Pod).extract)},
+	wire.PathForm:     {false, action(false, (*Pod).readForm)},
+	wire.PathSubmit:   {true, action(true, (*Pod).submit)},
 }
 
-// serve checks the envelope and does what the message says. visible: the page could notice the message, whatever came of it.
-func (p *Pod) serve(r *http.Request) (v any, visible bool, err error) {
+// serve checks the envelope and does what the message says. visible: the page could notice the message, whatever came of it; begun: it came as far as
+// to be done.
+func (p *Pod) serve(r *http.Request) (v any, visible, begun bool, err error) {
 	m, known := messages[r.URL.Path]
 	if !known || r.Method != http.MethodPost {
-		return nil, false, wire.NotFound
+		return nil, false, false, wire.NotFound
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, wire.MaxBody+1))
-	if err != nil || len(body) > wire.MaxBody {
-		return nil, false, wire.BadRequest
+	most := wire.MaxBody
+	if r.URL.Path == wire.PathSubmit {
+		most = wire.MaxSubmitBody
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(most)+1))
+	if err != nil || len(body) > most {
+		return nil, false, false, wire.BadRequest
 	}
 	c, err := p.verify.Verify(r.Header.Get("Authorization"), r.Method, r.URL.Path, body)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if r.URL.Path != wire.PathClaim {
 		p.mu.Lock()
@@ -277,15 +295,15 @@ func (p *Pod) serve(r *http.Request) (v any, visible bool, err error) {
 		p.mu.Unlock()
 		switch {
 		case state == wire.Fresh:
-			return nil, m.loads, wire.NotClaimed
+			return nil, m.loads, false, wire.NotClaimed
 		case !mine:
-			return nil, m.loads, wire.WrongSession
+			return nil, m.loads, false, wire.WrongSession
 		case state == wire.Ended && r.URL.Path != wire.PathStatus && r.URL.Path != wire.PathClose:
-			return nil, m.loads, wire.SessionEnded
+			return nil, m.loads, false, wire.SessionEnded
 		}
 	}
 	v, err = p.do(m, c, body)
-	return v, m.loads, err
+	return v, m.loads, true, err
 }
 
 // do does what a message says. A mistake in it ends the session: what state it left behind is not known, and a claim that broke

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,9 +197,25 @@ Object.defineProperty(document, 'title', {get() { note('getter on the title'); r
 addEventListener('load', () => setTimeout(() => { on = true; fetch('/armed'); }, 500));
 </script>`
 
-func recording(t *testing.T) (*srig, *wire.Page) {
+// recorderForms are forms on the same page, with everything that asking for their listeners could set off.
+const recorderForms = `<div id=wrap><form id=rf action="/send" method=post aria-label="Ask"><label id=rl>Name <input name=rn required></label><select name=rs><option>1</select><textarea name=rt></textarea>
+<input type=checkbox name=rc><input type=radio name=rr><button id=rb>go</button><p id=farther style="content-visibility: auto; contain-intrinsic-size: 100px"><input name=rfar></p></form></div>
+<form id=broken onsubmit="(( {{" action="/send"><input name=b><button id=brokenb onclick="(( {{">go</button></form>
+<script>
+for (const e of ['submit', 'formdata', 'invalid', 'reset', 'beforeinput', 'select', 'slotchange']) addEventListener(e, () => note('event ' + e), true);
+for (const o of [rf, wrap, document, window, rb]) for (const e of ['submit', 'click']) o.addEventListener(e, {get handleEvent() { note('getter handleEvent'); return () => {} }});
+for (const [p, names] of [[HTMLFormElement.prototype, ['action', 'method', 'enctype', 'elements', 'length', 'submit', 'requestSubmit', 'checkValidity']], [HTMLInputElement.prototype, ['type', 'form', 'checked', 'required', 'name', 'defaultValue', 'validity']],
+  [HTMLSelectElement.prototype, ['options', 'value', 'labels', 'selectedIndex', 'multiple']], [HTMLOptionElement.prototype, ['text', 'label', 'value', 'selected']], [HTMLTextAreaElement.prototype, ['value', 'labels']], [HTMLButtonElement.prototype, ['value', 'formAction', 'labels']],
+  [HTMLLabelElement.prototype, ['control', 'htmlFor']], [Node.prototype, ['getRootNode', 'isConnected', 'ownerDocument', 'compareDocumentPosition']], [Document.prototype, ['getElementById', 'characterSet', 'forms']], [EventTarget.prototype, ['addEventListener']], [Function.prototype, ['toString', 'call']],
+  [WeakMap.prototype, ['get', 'set']], [Array.prototype, ['push', 'map']], [Object, ['keys']]]) for (const n of names) spy(p, n);
+for (const o of [window, rf, wrap, rb]) Object.defineProperty(o, Symbol.toStringTag, {get() { note('getter toStringTag'); return 'x' }});
+Object.defineProperty(rf, 'action', {get() { note('getter on the form'); return '/lie' }});
+addEventListener('scroll', () => [broken.onsubmit, brokenb.onclick]);
+</script>`
+
+func recording(t *testing.T, page string) (*srig, *wire.Page) {
 	r := newSession(t, sopts{})
-	r.html("alpha.test/", recorder)
+	r.html("alpha.test/", page)
 	r.html("alpha.test/note", ``)
 	r.html("alpha.test/armed", ``)
 	r.html("alpha.test/lazy-frame", ``)
@@ -213,7 +230,7 @@ func recording(t *testing.T) (*srig, *wire.Page) {
 }
 
 func TestSessionThePageDoesNotNoticeThatItIsRead(t *testing.T) {
-	r, p := recording(t)
+	r, p := recording(t, recorder)
 	if p.Title != "recorder" || find(p, "link", "link one") == nil || find(p, "text", "far down") == nil {
 		t.Fatalf("%+v", p)
 	}
@@ -237,6 +254,36 @@ func TestSessionThePageDoesNotNoticeThatItIsRead(t *testing.T) {
 	r.page(wire.PathScroll, wire.Empty{})
 	if len(r.asked("alpha.test/note")) == 0 || len(r.asked("alpha.test/lazy-frame")) == 0 {
 		t.Error("the page did not notice a scroll either: the test proves nothing")
+	}
+}
+
+func TestSessionThePageDoesNotNoticeThatAFormIsRead(t *testing.T) {
+	r, p := recording(t, recorder+recorderForms)
+	for i := 0; i < 20; i++ {
+		f := r.form(p, "f1")
+		if f.Name != "Ask" || len(f.Fields) != 6 || f.Fields[0].Label != "Name" || f.Way.URL != r.u("alpha.test/send") || !slices.Equal(f.Listeners, []string{"form", "ancestor", "document", "window"}) || !f.Buttons[0].Listens {
+			t.Fatalf("reading %d: %+v", i, f)
+		}
+		if f := r.form(p, "f2"); f.Listeners[0] != "form" || !f.Buttons[0].Listens {
+			t.Fatalf("reading %d: %+v", i, f)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	r.never("alpha.test/note")
+	// The control: the page does notice a scroll. And it looks at its broken attributes then: that they are broken is said the first time they are
+	// looked at, by anybody, so it is said now if nobody has.
+	r.page(wire.PathScroll, wire.Empty{})
+	if n := len(r.asked("alpha.test/note")); n == 0 {
+		t.Error("the page did not notice a scroll either: the test proves nothing")
+	}
+	broken := 0
+	for _, h := range r.asked("alpha.test/note") {
+		if strings.HasSuffix(h, "?event%20error") {
+			broken++
+		}
+	}
+	if broken != 4 { // two attributes, heard by the window and by the document
+		t.Errorf("%d", broken)
 	}
 }
 

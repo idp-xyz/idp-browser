@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +57,7 @@ type browser struct {
 	previous []target          // the pages before this one, oldest first, by the address they were loaded from
 	shown    page              // the page the last answer was about
 	left     *stop             // the document that was left, until an answer has said so
+	sending  *sending          // the form on its way: from the blank page to the next document, or the next load (submit.go)
 }
 
 // tab is the one page.
@@ -84,7 +86,10 @@ type document struct {
 	url       string // at the time it was committed, not what the page made of it later
 	at        time.Time
 	dom, load bool
-	void      bool // the browser's own error page, or a blank one: nothing to read
+	void      bool             // the browser's own error page, or a blank one: nothing to read
+	first     int64            // the generation it began with
+	forms     map[string]*form // what was read of its forms, by their numbers
+	answer    bool             // it is what a website answered to a form: back does not return to it, which would ask again
 	// judged: every step of the navigation that led here was held and let through (hold), or its address has passed since
 	// (late). A document that is not judged is judged as soon as it is committed, and left if it does not pass; from is the scheme
 	// the tab had before it.
@@ -131,6 +136,7 @@ func (t *tab) comesFrom() string {
 type page struct {
 	loader string
 	at     target
+	answer bool // document.answer
 }
 
 type stop struct {
@@ -390,6 +396,11 @@ func (b *browser) mainEvent(t *tab, method string, params json.RawMessage) {
 			t.pending = ""
 		}
 		b.turn()
+		t.doc.first, t.doc.forms = b.gen, map[string]*form{}
+		if o := b.sending; o != nil {
+			o.arrived()
+			b.sending, t.doc.answer = nil, true
+		}
 		if !t.doc.judged && !t.doc.void {
 			go b.arrive(t, t.doc)
 		}
@@ -510,8 +521,12 @@ type request struct {
 	Type     string `json:"resourceType"`
 	Loader   string `json:"networkId"` // of a navigation this is its loader
 	Previous string `json:"redirectedRequestId"`
-	Request  struct {
-		URL     string            `json:"url"`
+	// With one of these it is the answer that is held, not the request (sending.request asks for that, and nothing else does).
+	Status  int    `json:"responseStatusCode"`
+	Failed  string `json:"responseErrorReason"`
+	Request struct {
+		URL     string            `json:"url"` // without its fragment
+		Method  string            `json:"method"`
 		Headers map[string]string `json:"headers"`
 	} `json:"request"`
 }
@@ -545,6 +560,10 @@ func (b *browser) paused(session string, params json.RawMessage) {
 		}
 		return
 	}
+	if e.Status != 0 || e.Failed != "" {
+		b.answered(session, &e)
+		return
+	}
 	b.mu.Lock()
 	t := b.tab
 	main := t != nil && e.Type == "Document" && e.Frame == t.target
@@ -566,7 +585,16 @@ func (b *browser) paused(session string, params json.RawMessage) {
 			b.fail(session, e.ID, "Aborted")
 			return
 		}
+		var method string
+		var params obj
+		if b.sending != nil {
+			method, params = b.deliver(t, &e)
+		}
 		b.mu.Unlock()
+		if method != "" {
+			b.send(session, method, params)
+			return
+		}
 		go b.hold(session, t, e)
 		return
 	}
@@ -831,8 +859,8 @@ func (b *browser) askRobots(ctx context.Context, known *robots.Checker, to targe
 }
 
 // goTo has the main frame go to an address that has passed the rule and robots.txt. It returns when the browser has committed
-// something, or knows that it will not.
-func (b *browser) goTo(ctx context.Context, to target) (same bool, no *refusal) {
+// something, or knows that it will not. referrer is what the website is told of where the tab comes from; empty for nothing.
+func (b *browser) goTo(ctx context.Context, to target, referrer string) (same bool, no *refusal) {
 	b.goes.Lock()
 	defer b.goes.Unlock()
 	b.mu.Lock()
@@ -844,7 +872,11 @@ func (b *browser) goTo(ctx context.Context, to target) (same bool, no *refusal) 
 		Loader string `json:"loaderId"`
 		Error  string `json:"errorText"`
 	}
-	err := b.conn.Call(ctx, t.session, "Page.navigate", obj{"url": to.URL()}, &r)
+	params := obj{"url": to.URL()}
+	if referrer != "" {
+		params["referrer"] = referrer
+	}
+	err := b.conn.Call(ctx, t.session, "Page.navigate", params, &r)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, refuse(wire.LoadTimeout)
@@ -918,13 +950,17 @@ func (b *browser) lost() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.shown.loader != "" {
-		b.keep(b.shown.at)
+		b.keep(b.shown)
 		b.shown = page{}
 	}
 }
 
-func (b *browser) keep(at target) {
-	b.previous = append(b.previous, at)
+// keep remembers a page for back, which asks for it again: not the answer to a form.
+func (b *browser) keep(p page) {
+	if p.answer {
+		return
+	}
+	b.previous = append(b.previous, p.at)
 	if len(b.previous) > 100 {
 		b.previous = b.previous[1:]
 	}
@@ -993,36 +1029,83 @@ func (b *browser) settled(ctx context.Context) bool {
 	return false
 }
 
-// run calls a function in the pod's own world of the main frame, and decodes what it returns.
-func (b *browser) run(ctx context.Context, t *tab, function string, result any, args ...any) error {
+// remote is what the Runtime domain says about a value.
+type remote struct {
+	Result struct {
+		Value json.RawMessage `json:"value"`
+		ID    string          `json:"objectId"`
+	} `json:"result"`
+	Exception *struct {
+		Text string `json:"text"`
+	} `json:"exceptionDetails"`
+}
+
+// call calls a function in the pod's own world of the main frame. Without a group it returns a value, with one the handle of an object in that group.
+func (b *browser) call(ctx context.Context, t *tab, group, function string, args []any) (*remote, error) {
 	var w struct {
 		ID int64 `json:"executionContextId"`
 	}
 	if err := b.conn.Call(ctx, t.session, "Page.createIsolatedWorld", obj{"frameId": t.target, "worldName": world}, &w); err != nil {
-		return err
+		return nil, err
 	}
 	list := make([]obj, len(args))
 	for i, a := range args {
 		list[i] = obj{"value": a}
 	}
-	var r struct {
-		Result struct {
-			Value json.RawMessage `json:"value"`
-		} `json:"result"`
-		Exception *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
+	params := obj{"functionDeclaration": function, "executionContextId": w.ID, "arguments": list, "returnByValue": group == "", "silent": true}
+	if group != "" {
+		params["objectGroup"] = group
 	}
-	if err := b.conn.Call(ctx, t.session, "Runtime.callFunctionOn", obj{"functionDeclaration": function, "executionContextId": w.ID, "arguments": list, "returnByValue": true, "silent": true}, &r); err != nil {
-		return err
+	r := &remote{}
+	if err := b.conn.Call(ctx, t.session, "Runtime.callFunctionOn", params, r); err != nil {
+		return nil, err
 	}
 	if r.Exception != nil {
-		return errors.New("the script failed")
+		return nil, errors.New("the script failed")
 	}
-	if result == nil {
-		return nil
+	return r, nil
+}
+
+// run calls a function in the pod's own world of the main frame, and decodes what it returns.
+func (b *browser) run(ctx context.Context, t *tab, function string, result any, args ...any) error {
+	r, err := b.call(ctx, t, "", function, args)
+	if err != nil || result == nil {
+		return err
 	}
 	return json.Unmarshal(r.Result.Value, result)
+}
+
+// runForNodes calls one that returns an array: a string, and nodes, of which it returns the handles. The group is the caller's to release.
+func (b *browser) runForNodes(ctx context.Context, t *tab, group, function string, args ...any) (text string, nodes []string, err error) {
+	r, err := b.call(ctx, t, group, function, args)
+	if err != nil {
+		return "", nil, err
+	}
+	var list struct {
+		Result []struct {
+			Name  string `json:"name"`
+			Value struct {
+				Value any    `json:"value"`
+				ID    string `json:"objectId"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := b.conn.Call(ctx, t.session, "Runtime.getProperties", obj{"objectId": r.Result.ID, "ownProperties": true}, &list); err != nil {
+		return "", nil, err
+	}
+	for i, p := range list.Result { // in the order of the array, its length last
+		switch {
+		case p.Name == "length":
+			return text, nodes, nil
+		case p.Name != strconv.Itoa(i):
+			return "", nil, errors.New("not an array")
+		case i == 0:
+			text, _ = p.Value.Value.(string)
+		default:
+			nodes = append(nodes, p.Value.ID)
+		}
+	}
+	return "", nil, errors.New("not an array")
 }
 
 // committed is the address the browser process has for the main frame: not what the page's process says.

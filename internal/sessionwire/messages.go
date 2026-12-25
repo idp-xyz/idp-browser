@@ -22,7 +22,7 @@ const (
 // MaxBody is the longest body a pod reads; MaxAnswer the longest it sends. The others are how much of a page an answer has:
 // Page.Cut and Text.Cut say which of them was met.
 const (
-	MaxBody   = 16 << 10
+	MaxBody   = 16 << 10 // but MaxSubmitBody
 	MaxAnswer = 1 << 20
 
 	MaxItems = 4000      // items of a page
@@ -71,7 +71,7 @@ type Ref struct {
 // Empty is the body of the others.
 type Empty struct{}
 
-// Page is the answer of open, navigate, follow, scroll, back and snapshot. Every string in Title and Items is the page's own
+// Page is the answer of open, navigate, follow, scroll, back, snapshot and submit. Every string in Title and Items is the page's own
 // word: data, not neutralised, only bounded and free of control characters.
 type Page struct {
 	URL        string `json:"url"` // the address the browser has committed
@@ -89,7 +89,7 @@ type Page struct {
 	// Refs is how many refs there are in this generation, those of its earlier answers included: what a follow could choose
 	// between. The manager charges each follow by it.
 	Refs int `json:"refs"`
-	// Cut names what the page had more of: items, text, refs, nodes, time.
+	// Cut names what the page had more of: items, text, refs, nodes, time, forms.
 	Cut []string `json:"cut,omitempty"`
 	// PopupsClosed and Stopped are what the page tried since the last answer that had them: windows it wanted to open, and
 	// navigations of its own that were stopped before they were sent.
@@ -99,17 +99,20 @@ type Page struct {
 	RequestsRefused int `json:"requestsRefused,omitempty"`
 	// Challenge is set when the page is a captcha or a refusal instead of the page, as layer 1 judges it (blocked_by_site).
 	Challenge string `json:"challenge,omitempty"`
+	Sent      string `json:"sent,omitempty"` // only of submit
 }
 
 // Item is one piece of the document, in reading order.
 type Item struct {
-	Role  string `json:"role"` // heading, text, link, button, input, image, frame
+	Role  string `json:"role"` // heading, text, link, button, input, image, frame; form, which stands where a form begins
 	Text  string `json:"text,omitempty"`
 	Level int    `json:"level,omitempty"` // of a heading, and of a link inside one
 	Kind  string `json:"kind,omitempty"`  // of an input: text, checkbox, select, ...
-	Ref   string `json:"ref,omitempty"`   // of a link that can be followed; within one generation a ref is one address, and an address one ref
-	Host  string `json:"host,omitempty"`  // of a link that leaves the confirmed site, and of a frame, whose content is not here
-	Cut   bool   `json:"cut,omitempty"`   // Text was longer
+	// Ref of a link that can be followed; within one generation a ref is one address, and an address one ref. Of a form its number.
+	Ref    string `json:"ref,omitempty"`
+	Host   string `json:"host,omitempty"`   // of a link that leaves the confirmed site, and of a frame, whose content is not here
+	Cut    bool   `json:"cut,omitempty"`    // Text was longer
+	Fields int    `json:"fields,omitempty"` // of a form: how many of its fields can be seen
 }
 
 // Stopped is a navigation the page wanted.
@@ -173,6 +176,9 @@ type Problem struct {
 	Ended   string `json:"ended,omitempty"`  // session_ended: why
 	// PageVisible is Page.PageVisible of an action that failed: true for every message of a kind that loads, refusals included.
 	PageVisible bool `json:"pageVisible,omitempty"`
+	// Sent is in every answer to a submit; Status is that of the website's answer to it, if one was seen.
+	Sent   string `json:"sent,omitempty"`
+	Status int    `json:"status,omitempty"`
 }
 
 // Code is a reason code, and an error.
@@ -218,6 +224,13 @@ const (
 	LoadFailed  Code = "load_failed"
 	LoadTimeout Code = "load_timeout" // nothing had come when the action's time was over
 	PageStuck   Code = "page_stuck"   // the page does not answer, or does not hold still
+	// forms
+	FormUnsupported Code = "form_unsupported" // it goes out in a way the pod cannot write; Detail says which
+	FormCharset     Code = "form_charset"     // not in UTF-8
+	FormInsecure    Code = "form_insecure"    // its page, or where it goes, is not https
+	FormTooLong     Code = "form_too_long"    // more strings than MaxForm, or an address longer than any that is opened
+	RedirectResends Code = "redirect_resends" // the website's answer would have the browser send the values again, somewhere else
+	AnswerNotShown  Code = "answer_not_shown" // the browser asked a second time instead of showing the answer to the first
 )
 
 // HTTPStatus of a code.
@@ -233,7 +246,7 @@ func HTTPStatus(c Code) int {
 		return http.StatusConflict
 	case SessionEnded:
 		return http.StatusGone
-	case BadAddress, NotAllowed, OffSite, Downgrade, RobotsDisallowed, RobotsUnreachable:
+	case BadAddress, NotAllowed, OffSite, Downgrade, RobotsDisallowed, RobotsUnreachable, FormUnsupported, FormCharset, FormInsecure, FormTooLong, RedirectResends:
 		return http.StatusUnprocessableEntity
 	case LoadTimeout, PageStuck:
 		return http.StatusGatewayTimeout
