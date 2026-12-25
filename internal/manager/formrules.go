@@ -14,6 +14,7 @@ import (
 
 // goes is how a form goes out with the button that was chosen.
 type goes struct {
+	page     string // where the form is
 	url      string // as the member is shown it: without a fragment, and of a GET without the query, which the fields make
 	get      bool
 	scripted bool // the page usually sends the form itself, by a script: what goes out from here may not be what the website waits for
@@ -51,7 +52,7 @@ func (m *Manager) mayGo(s *session, f *wire.Form, b *wire.Button) (g goes, err e
 	if err != nil {
 		return goes{}, err
 	}
-	if g.url, err = m.formAddress(s, f.Page, w.URL); err != nil {
+	if g.page, g.url, err = m.formAddress(s, f.Page, w.URL); err != nil {
 		return goes{}, err
 	}
 	if g.get {
@@ -60,31 +61,31 @@ func (m *Manager) mayGo(s *session, f *wire.Form, b *wire.Button) (g goes, err e
 	return g, nil
 }
 
-// formAddress is where a form goes, if a member's values may go there: to the website of its page, by https as that one is. There is no exception for a
-// test origin.
-func (m *Manager) formAddress(s *session, page, raw string) (string, error) {
+// formAddress is where a form is and where it goes, if a member's values may go there: to the website of its page, by https as that one is. There is no
+// exception for a test origin.
+func (m *Manager) formAddress(s *session, page, raw string) (string, string, error) {
 	from, err := m.pageAddress(page)
 	if err != nil {
-		return "", no(cNotAllowed)
+		return "", "", no(cNotAllowed)
 	}
 	if scheme, _, _ := strings.Cut(strings.ToLower(raw), ":"); scheme != "http" && scheme != "https" {
-		return "", no(cFormUnsupported)
+		return "", "", no(cFormUnsupported)
 	}
 	to, err := m.pageAddress(raw)
 	switch {
 	case err != nil:
-		return "", no(cNotAllowed)
+		return "", "", no(cNotAllowed)
 	case confirm.SiteOf(to) != confirm.SiteOf(from):
-		return "", &failure{code: cOffSite, host: to.Host}
+		return "", "", &failure{code: cOffSite, host: to.Host}
 	case from.Scheme != "https" || to.Scheme != "https":
-		return "", no(cFormInsecure)
+		return "", "", no(cFormInsecure)
 	}
 	for _, a := range []string{from.URL(), to.URL()} {
 		if _, err := m.destination(a, s.policy); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return to.URL(), nil
+	return from.URL(), to.URL(), nil
 }
 
 func isScript(address string) bool {
