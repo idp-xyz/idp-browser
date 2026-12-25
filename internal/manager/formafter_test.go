@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,17 @@ func TestAfterAPostNothingIsFollowedAnyMore(t *testing.T) {
 		r.do("browser_navigate", of(s, "url", alpha+"other")) // on the same website it is the same session, and the same browser
 		again("after going elsewhere")
 	}
+}
+
+// The one that was sent counts, not the last one.
+func TestAFormThatWasNotSentDoesNotLiftWhatAnEarlierOneHasClosed(t *testing.T) {
+	r, s, arguments := ready(t, anInquiry())
+	r.submit(arguments)
+	r.fails(wire.PathSubmit, wire.Problem{Code: wire.RobotsDisallowed, Sent: wire.SentNo})
+	if got := r.submit(theArguments(t, r.do("browser_form", of(s, "form", "f1", "values", give("f1.1", "李四"))))); got.Code != string(cRobots) {
+		t.Fatalf("%s", got.Raw)
+	}
+	r.refused("browser_back", of(s), cAfterForm)
 }
 
 func TestAFormNeedsASessionThatWasOnOneWebsiteOnly(t *testing.T) {
@@ -297,9 +309,32 @@ func TestTheMemberIsToldOfAFormThatWasSentBefore(t *testing.T) {
 	if got := fill("ann", s, "张三"); !strings.Contains(got, `"repeat":"unknown"}`) || !strings.Contains(got, "nobody knows whether it has arrived") {
 		t.Errorf("%s", got)
 	}
+	content := r.lastSent()["content"]
 	bob := r.openFor("acme", "bob")
-	if got := fill("bob", bob, "张三"); strings.Contains(got, "repeat") {
+	got = fill("bob", bob, "张三")
+	if strings.Contains(got, "repeat") {
 		t.Errorf("somebody else is told: %s", got)
+	}
+	r.asUsual(wire.PathSubmit)
+	r.submitFor("acme", "bob", theArguments(t, got))
+	if other := r.lastSent()["content"]; other == content || other == "" {
+		t.Errorf("the log says that two members have sent the same: %v", other)
+	}
+}
+
+// What is new on the page each time does not make it another submission: a token against forgery, and where the fields stand.
+func TestTheSameIsKnownAgainOnAPageThatIsMadeAnew(t *testing.T) {
+	r, s, arguments := ready(t, anInquiry())
+	r.submit(arguments)
+	f := anInquiry()
+	f.Added[0].Value = "another-token"
+	f.Fields = append([]wire.Field{{Kind: "text", Label: "New", Name: "new"}}, f.Fields...)
+	for i := range f.Fields {
+		f.Fields[i].Field = fmt.Sprintf("f1.%d", i+1)
+	}
+	r.tells(wire.PathForm, f)
+	if got := r.do("browser_form", of(s, "form", "f1", "values", give("f1.2", "张三"))); !strings.Contains(got, `"repeat":"answered"}`) || !strings.Contains(got, "another-token") {
+		t.Errorf("%s", got)
 	}
 }
 

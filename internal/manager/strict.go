@@ -14,7 +14,7 @@ var errNotStrict = errors.New("not strict JSON")
 // strictly reads one JSON value and nothing after it, as map[string]any, []any, string, json.Number, bool or nil. A name that is there twice in an
 // object is refused at any depth: of two the member's card could show the one, and the other would be sent. encoding/json does not see that.
 func strictly(raw []byte) (any, error) {
-	if !utf8.Valid(raw) || !json.Valid(raw) {
+	if !utf8.Valid(raw) { // the decoder would put another character there
 		return nil, errNotStrict
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))

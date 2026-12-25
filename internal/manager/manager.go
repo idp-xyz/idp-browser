@@ -823,7 +823,7 @@ func (m *Manager) checkPage(s *session, p *wire.Page, ok []string) error {
 	}
 	forms := 0
 	for _, it := range p.Items {
-		if it.Role == "form" { // beside the others, and in no text yet (write)
+		if it.Role == "form" { // beside the others; only a tenant with forms is told of it (writing)
 			if !formShape.MatchString(it.Ref) || it.Fields < 0 {
 				return bad("a form that is none")
 			}

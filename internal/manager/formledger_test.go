@@ -118,6 +118,19 @@ func TestTheOutcomeOfOneSubmissionIsNotThatOfTheNext(t *testing.T) {
 	}
 }
 
+// Nobody is to fill in a form that then cannot be sent.
+func TestNoFormIsFilledInWhenNoneMayBeSent(t *testing.T) {
+	r := newRig(t, options{tenants: "tenants: {acme: {enabled: true, forms: true, sessionSubmissions: 1}}"})
+	r.tells(wire.PathForm, anInquiry())
+	s := r.open()
+	r.submit(theArguments(t, r.do("browser_form", of(s, "form", "f1", "values", give("f1.1", "张三")))))
+	r.did()
+	if got := r.refused("browser_form", of(s, "form", "f1"), cQuota); got.Text != noMoreForms {
+		t.Errorf("%s", got.Text)
+	}
+	r.expect("the pod is not asked")
+}
+
 func TestHowManyFormsMayBeSent(t *testing.T) {
 	r, member := ledgerRig(t)
 	send := func(s *session, sent string) code {

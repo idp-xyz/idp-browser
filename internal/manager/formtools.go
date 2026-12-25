@@ -29,12 +29,9 @@ func (m *Manager) browserForm(c call, who owner, _ Policy, a args, au *audit) (m
 		if s.shown == nil {
 			return mcp.Result{}, no(cStale)
 		}
-		delete(s.forms, a.form)
+		delete(s.forms, a.form) // whatever comes of this call, the arguments of the one before are not good any more
 		f := &wire.Form{}
 		if err := m.tell(c.ctx, s.lease, wire.PathForm, wire.FormRef{Form: a.form, Generation: s.shown.generation}, f, m.wait.answer); err != nil {
-			if asFailure(err).code == cStale {
-				s.forms = nil // of a page that is not there any more
-			}
 			return mcp.Result{}, err
 		}
 		if err := m.checkForm(s, a.form, f); err != nil {

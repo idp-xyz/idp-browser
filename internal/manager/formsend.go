@@ -57,16 +57,13 @@ func (m *Manager) submit(c call, who owner, au *audit) (mcp.Result, error) {
 	})
 }
 
-// send hands the form over to the pod and says what became of it. done is told, whatever happens.
+// send hands the form over to the pod and says what became of it. done is told, unless there is a panic: then it stays written down as unknown, and
+// tool says the same because of au.sent.
 func (m *Manager) send(c call, s *session, known *read, out *filled, done func(string), au *audit) (mcp.Result, error) {
 	after := s.after
 	s.after = after || out.args.Method != "GET"
 	au.sent = wire.SentUnknown
-	var page *wire.Page
-	var err error = &failure{code: cInternal, over: true, why: "a panic"}
-	m.guard(submitTool, func() {
-		page, err = m.load(c, s, wire.PathSubmit, wire.Submit{Form: known.Form.Form, Digest: known.Digest, Button: out.button, Values: out.values}, true, out.to.site, []string{out.to.site})
-	})
+	page, err := m.load(c, s, wire.PathSubmit, wire.Submit{Form: known.Form.Form, Digest: known.Digest, Button: out.button, Values: out.values}, true, out.to.site, []string{out.to.site})
 	f := &failure{}
 	if err != nil {
 		f = asFailure(err)

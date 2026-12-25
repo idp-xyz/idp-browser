@@ -60,11 +60,14 @@ func aSearch() *wire.Form {
 	return f
 }
 
-// lastAudit is the last line of the audit.
-func (r *rig) lastAudit() (last map[string]any) {
+// lastAudit is the last line of the audit, lastSent the last one of browser_submit.
+func (r *rig) lastAudit() map[string]any { return r.lastLine("") }
+func (r *rig) lastSent() map[string]any  { return r.lastLine("browser_submit") }
+
+func (r *rig) lastLine(tool string) (last map[string]any) {
 	for _, l := range strings.Split(r.log.String(), "\n") {
 		var m map[string]any
-		if json.Unmarshal([]byte(l), &m) == nil && m["msg"] == "audit" {
+		if json.Unmarshal([]byte(l), &m) == nil && m["msg"] == "audit" && (tool == "" || m["tool"] == tool) {
 			last = m
 		}
 	}
@@ -249,6 +252,40 @@ func TestWhatWasClearlyNotSentCanBeSentLater(t *testing.T) {
 			r.do("browser_snapshot", of(s))
 			r.do("browser_back", of(s))
 		}
+	}
+}
+
+// Only the latest browser_form counts, and only if it has given arguments.
+func TestWhatIsSentIsWhatTheLastBrowserFormHasGiven(t *testing.T) {
+	for name, then := range map[string]func(r *rig, s string){
+		"not complete": func(r *rig, s string) { r.do("browser_form", of(s, "form", "f1", "values", give("f1.1", ""))) },
+		"refused": func(r *rig, s string) {
+			f := anInquiry()
+			f.Captcha = []string{"g-recaptcha-response"}
+			r.tells(wire.PathForm, f)
+			r.refused("browser_form", of(s, "form", "f1"), cFormCaptcha)
+		},
+		"not answered": func(r *rig, s string) {
+			r.fails(wire.PathForm, wire.Problem{Code: wire.PageStuck})
+			r.refused("browser_form", of(s, "form", "f1"), cStuck)
+		},
+	} {
+		r, s, arguments := ready(t, anInquiry())
+		then(r, s)
+		r.did()
+		if got := r.submit(arguments); got.Code != string(cStale) || got.Text != notPrepared+" Nothing was sent." {
+			t.Errorf("%s: %s", name, got.Raw)
+		}
+		r.expect(name + ": the pod hears nothing")
+	}
+}
+
+// Only an answer to a submission says anything about one.
+func TestThatNothingWasSentIsSaidOfFormsOnly(t *testing.T) {
+	r, s := formRig(t, anInquiry())
+	r.fails(wire.PathFollow, wire.Problem{Code: wire.OffSite, Host: "evil.test", Sent: wire.SentNo})
+	if got := r.refused("browser_follow", of(s, "ref", "e1"), cOffSite); strings.Contains(got.Text, "sent") {
+		t.Errorf("%s", got.Text)
 	}
 }
 

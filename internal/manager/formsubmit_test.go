@@ -163,3 +163,22 @@ func TestASubmissionIsComparedAsAWhole(t *testing.T) {
 		}
 	}
 }
+
+// Without its button nobody knows which one was meant: the right arguments are the ones that were given, and not some with the first button.
+func TestTheRightArgumentsKeepTheButtonThatWasChosen(t *testing.T) {
+	f := anInquiry()
+	other := f.Buttons[0]
+	other.Button, other.Label, other.Value = "f1.b2", "保存草稿", "draft"
+	f.Buttons = append(f.Buttons, other)
+	r, s := formRig(t, f)
+	const button = `"button":{"field":"f1.b2","label":"保存草稿","sends":"action=draft"},`
+	arguments := theArguments(t, r.do("browser_form", of(s, "form", "f1", "button", "f1.b2", "values", give("f1.1", "张三"))))
+	if strings.Count(arguments, button) != 1 {
+		t.Fatal(arguments)
+	}
+	for _, wrong := range []string{"", strings.Replace(button, "f1.b2", "f1.b3", 1)} {
+		if got := r.submit(strings.Replace(arguments, button, wrong, 1)); got.Code != string(cMismatch) || !strings.HasSuffix(got.Text, "\n"+arguments) {
+			t.Errorf("%s", got.Text)
+		}
+	}
+}

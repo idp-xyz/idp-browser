@@ -19,3 +19,18 @@ func TestStrictlyReadsWhatIsWrittenAndNothingElse(t *testing.T) {
 		}
 	}
 }
+
+// The decoder reads token by token. Nothing gets through it that is no JSON as a whole.
+func TestStrictlyReadsNothingThatIsNoJSON(t *testing.T) {
+	const good = `{"a":["x",1,{"b":null}],"c":-2.5}`
+	for i := range len(good) + 1 {
+		for _, c := range []string{"", ",", ":", "{", "}", "[", "]", `"`, "1", ".", "-", " ", "t", "\\", "\n"} {
+			for _, cut := range []int{i, min(i+1, len(good))} {
+				s := good[:i] + c + good[cut:]
+				if _, err := strictly([]byte(s)); err == nil && !json.Valid([]byte(s)) {
+					t.Errorf("%q is read", s)
+				}
+			}
+		}
+	}
+}
