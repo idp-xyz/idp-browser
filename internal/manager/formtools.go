@@ -167,10 +167,16 @@ func wanted(f *wire.Form, values []want) (given map[string]answer, wrong []strin
 	return given, wrong
 }
 
+// beforeSending comes before the arguments: the last moment at which the model can take a value back by itself. In the evaluation it wrote the member's own
+// code into a required field, because the member had mentioned it (gpt-5.5, 2026-12-25, D49).
+const beforeSending = "The form is filled in, and nothing has been sent. Before you send it, go through the values that you wrote: did the member ask you to send each of them to this website? " +
+	"What they only mentioned, such as what something is called inside their company or a cost, they did not: call browser_form again without it, and tell the member what the page wanted. " +
+	"If they asked for all of them, call browser_submit with exactly these arguments; the member is shown them and confirms:\n"
+
 // aboutForm is what browser_form answers, the arguments first: idp-host shows the model no more than 16 KiB of a result. Lists of options are cut
 // until it fits; not ok if it does not even then.
 func aboutForm(f *wire.Form, g goes, out *filled, wrong, notes []string) (string, bool) {
-	head := "The form is filled in, and nothing has been sent. To send it, call browser_submit with exactly these arguments; the member is shown them and confirms:\n" + out.json + "\n"
+	head := beforeSending + out.json + "\n"
 	if len(wrong) > 0 {
 		head = "The form is not complete, so there is nothing to submit yet, and nothing has been sent:\n"
 		for i, w := range wrong {
