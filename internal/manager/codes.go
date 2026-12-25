@@ -43,6 +43,15 @@ const (
 	cPodFailed  code = "pod_failed"
 	cProxy      code = "unavailable"
 	cInternal   code = "internal"
+
+	// of the two tools for forms (platform design browser-forms-design.md 3)
+	cFormRefused     code = "form_refused"
+	cFormCaptcha     code = "form_captcha"
+	cFormUnsupported code = "form_unsupported"
+	cFormCharset     code = "form_charset"
+	cFormInsecure    code = "form_insecure"
+	cFormScripted    code = "form_scripted"
+	cFormTooLong     code = "form_too_long"
 )
 
 // said is what the model reads for a code: one fixed sentence, which says what to do. %HOST% and %ADDRESS% are the only places
@@ -81,6 +90,14 @@ var said = map[code]struct {
 	cPodFailed:  {text: "The browser of this session failed, and the session has ended. To go on, open the address with browser_open; the member confirms it.", failed: true},
 	cProxy:      {text: "Browsing is not available just now. Try again later, or answer with what you have.", failed: true},
 	cInternal:   {text: "The browser tool failed to complete the request.", failed: true},
+
+	cFormRefused:     {text: "This form cannot be sent without something that is never filled in here: a password, the number or code of a payment card, a code sent by message, or a file. Do not ask the member for it: give them the address of the page, so that they can fill in the form themselves."},
+	cFormCaptcha:     {text: "This form asks for a captcha to be solved, so the website would not accept it from here. Give the member the address of the page, so that they can fill in the form themselves."},
+	cFormUnsupported: {text: "This form is made in a way that cannot be sent from here. Give the member the address of the page, so that they can fill in the form themselves."},
+	cFormCharset:     {text: "This form is sent in another character encoding than UTF-8, which cannot be done from here. Give the member the address of the page, so that they can fill in the form themselves."},
+	cFormInsecure:    {text: "This form is on an http page, or goes to an http address, where others could read what is sent, so it is not sent from here. Look for an https page of the website with the same form, or tell the member."},
+	cFormScripted:    {text: "This form is not sent by the browser but by a script of the page, which cannot be done from here. If it is a search, look for the same thing by links; otherwise give the member the address of the page, so that they can fill in the form themselves."},
+	cFormTooLong:     {text: "This form, or what would be sent with it, is longer than a member can be shown for confirmation. If the values you gave are long, make them shorter; otherwise give the member the address of the page, so that they can fill in the form themselves."},
 }
 
 // failure is a call that did not do what was asked.
