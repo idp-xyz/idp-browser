@@ -94,13 +94,19 @@ What the session manager says to a pod; `internal/sessionwire` has the types, th
 | `/v1/scroll` | `{}` (to the bottom) | page | open |
 | `/v1/snapshot` | `{}` | page | closed |
 | `/v1/link` | `{"ref", "generation"}` | `{"ref", "url", "offSite"?}` | closed |
+| `/v1/form` | `{"form": "f1", "generation": 3}`; any generation of the document that is there | form | closed |
+| `/v1/submit` | `{"form", "digest", "button"?, "values": [{"field": "f1.2", "text"} or {"field", "chosen": [0]}]}`, at most 32 KiB | page with `sent` | open, new page |
 | `/v1/extract` | `{}` | `{"url", "title", "status", "generation", "text", "cut"?}` | closed |
 | `/v1/status` | `{}`; the heartbeat, at any time | `{"pod", "state", "busy"?, "site"?, "generation"?, "ended"?}` | closed |
 | `/v1/close` | `{}`, at any time | status; the process exits | closed |
 
-A **page**: `{"url", "title", "status", "generation", "pageVisible", "sameDocument"?, "settled", "items": [...], "cut"?: ["items"|"text"|"refs"|"nodes"|"time"], "popupsClosed"?, "stopped"?: [{"code", "host"}], "refs", "requestsRefused"?, "challenge"?}`. `refs` is how many refs the generation has: what one follow could choose between. An **item**: `{"role": "heading|text|link|button|input|image|frame", "text"?, "level"?, "kind"?, "ref"?, "host"?, "cut"?}`, in reading order. `host` on a link says that it leaves the confirmed site, on a frame whose content is not here. Within a generation a ref means one address and never another; every navigation of the main frame begins a new one, and older refs answer `stale_ref`. Strings are the page's own words, bounded and without control characters, **not** neutralised: that is the manager's (T11). An answer is at most 1 MiB: 4,000 items, 192 KiB of text, 2,000 refs.
+A **page**: `{"url", "title", "status", "generation", "pageVisible", "sameDocument"?, "settled", "items": [...], "cut"?: ["items"|"text"|"refs"|"nodes"|"time"|"forms"], "popupsClosed"?, "stopped"?: [{"code", "host"}], "refs", "requestsRefused"?, "challenge"?, "sent"?}`. `refs` is how many refs the generation has: what one follow could choose between. An **item**: `{"role": "heading|text|link|button|input|image|frame|form", "text"?, "level"?, "kind"?, "ref"?, "host"?, "cut"?, "fields"?}`, in reading order. A `form` stands where it begins, with its own `ref` (`f1` to `f20`), its name, and how many of its fields can be seen; it counts neither as an item nor in `refs`. `host` on a link says that it leaves the confirmed site, on a frame whose content is not here. Within a generation a ref means one address and never another; every navigation of the main frame begins a new one, and older refs answer `stale_ref`. Strings are the page's own words, bounded and without control characters, **not** neutralised: that is the manager's (T11). An answer is at most 1 MiB: 4,000 items, 192 KiB of text, 2,000 refs.
 
-An **error**: `{"error": {"code", "host"?, "address"?, "detail"?, "ended"?, "pageVisible"?}}`. `pageVisible` goes by the kind of the message: true for `open`, `navigate`, `follow`, `back` and `scroll` as soon as the signature holds, refusals included, because the manager opens the window before it sends them and a page that keeps trying sees that. The manager counts by kind.
+A **form** (`Form` in `internal/sessionwire/forms.go` has every field): what it is called, where and how it goes out (as the browser resolves it, and as it is written), its buttons, the fields that can be seen, the ones that cannot, what is added to them, its encoding, and where it is listened to. These are facts; what to make of them is the manager's. The pod keeps the whole of it under `digest`, hidden values included, until the form is read again or its document is gone, and a submit is written from that and from nothing else.
+
+`sent` is on every answer to `/v1/submit`, errors too: `no`, the request was not let go; `yes`, the website has answered it (`status` on an error); `unknown`, it was let go and nothing is known. Read a missing or unknown word as `unknown`. Nothing sends a form twice; a website over HTTP/1.1 that ends the connection without an answer may still get it twice, from the browser.
+
+An **error**: `{"error": {"code", "host"?, "address"?, "detail"?, "ended"?, "pageVisible"?, "sent"?, "status"?}}`. `pageVisible` goes by the kind of the message: true for `open`, `navigate`, `follow`, `back`, `scroll` and `submit` as soon as the signature holds, refusals included, because the manager opens the window before it sends them and a page that keeps trying sees that. The manager counts by kind.
 
 For the manager: sign for 30 s, not 60 (a clock that is a few seconds off would make it `valid_too_long`). Going back from an https page to an earlier http page of the same site is a `downgrade` and is refused: the tool's text has to say so. A pod is claimed once for good: it leaves a file `claimed` in its profile directory and does not start on that directory again. One that is killed before any claim leaves the browser's files there and does not start again either: delete pods that never become ready, not only used ones. On Kubernetes the manager here does both.
 
@@ -110,8 +116,8 @@ For the manager: sign for 30 s, not 60 (a clock that is a few seconds off would 
 | 400, 404 | `bad_request`, `not_found` |
 | 409 | `not_claimed`, `already_claimed`, `busy`, `stale_ref`, `no_such_ref`, `no_page`, `no_previous` |
 | 410 | `session_ended` with `ended`: `closed`, `expired`, `idle`, `memory`, `browser_failed`, `claim_failed`, `stopped`, `fault` |
-| 422 | `bad_address` (`address`: the form that may be asked for instead), `not_allowed` (`detail`: the proxy's reason), `off_site`, `downgrade`, `robots_disallowed`, `robots_unreachable` |
-| 502, 504 | `claim_failed`, `not_a_page` (a file, an empty answer), `load_failed` (`detail`: `ERR_...`), `load_timeout`, `page_stuck`, `answer_too_large` |
+| 422 | `bad_address` (`address`: the form that may be asked for instead), `not_allowed` (`detail`: the proxy's reason), `off_site`, `downgrade`, `robots_disallowed`, `robots_unreachable`, `form_unsupported` (`detail`: `frame`, `custom_element`, `controls`, `method`, `enctype`), `form_charset`, `form_insecure`, `form_too_long`, `redirect_resends` |
+| 502, 504 | `claim_failed`, `not_a_page` (a file, an empty answer), `load_failed` (`detail`: `ERR_...`; of a submit also `another_request`, `not_asked_for`), `load_timeout`, `page_stuck`, `answer_too_large`, `answer_not_shown` |
 
 `no_window` occurs only in `stopped`: the page wanted to navigate while no action was under way.
 

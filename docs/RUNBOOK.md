@@ -219,7 +219,7 @@ proxy（`cmd/idp-browser-proxy/main.go`）：`IDP_BROWSER_PROXY_LISTEN`（3128�
 
 会话的上限是代码里的常量，没有设置能抬高：寿命 60 分钟、窗口 30 秒、每个会话 32 条连接、全部会话 128 条（`_PROXY_MAX_CONNS` 小于 256 时是它的一半）、每个会话合计 5,000 条隧道/请求与 300 MiB。每个页面的预算就是上面给渲染的三个上限（`_PROXY_MAX_REQUESTS`、`_PROXY_MAX_BYTES`、`_PROXY_MAX_RESPONSE_BYTES`）：调它们，会话的页面跟着变。请求数是代理看得见的：CONNECT 隧道与明文请求，不是 TLS 里面的。
 
-会话 Pod（`cmd/idp-browser-session/main.go`，ADR D20 到 D26、D37；Kubernetes 上是 `session-pods.yaml`，平台的 compose 里是服务 `browser-session`，两个副本）：与渲染器同一个镜像，入口换成 `/idp-browser-session`。消息的格式见 README"The messages of a session pod"。
+会话 Pod（`cmd/idp-browser-session/main.go`，ADR D20 到 D26、D37、D41、D42；Kubernetes 上是 `session-pods.yaml`，平台的 compose 里是服务 `browser-session`，两个副本）：与渲染器同一个镜像，入口换成 `/idp-browser-session`。消息的格式见 README"The messages of a session pod"。
 
 | 设置 | 缺省 | 说明 |
 |---|---|---|

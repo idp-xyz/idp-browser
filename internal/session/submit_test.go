@@ -154,6 +154,13 @@ func (s *sent) answer(id string, status int) {
 	s.event("S", "Fetch.requestPaused", b)
 }
 
+// stopOf is why a request of the main frame was stopped.
+func (s *sent) stopOf(loader string) *refusal {
+	s.browser.mu.Lock()
+	defer s.browser.mu.Unlock()
+	return s.tab.stops[loader]
+}
+
 // listen keeps the whole of what the browser is told, in order.
 func (s *sent) listen() func() []string {
 	var mu sync.Mutex
@@ -253,6 +260,9 @@ func TestAFormThatWasGivenUpDoesNotGoOut(t *testing.T) {
 	if s.became(t, "1") != isStopped || o.sent != wire.SentNo {
 		t.Errorf("a request was let go after it was said that there was none: %s", s.became(t, "1"))
 	}
+	if no := s.stopOf("L1"); no == nil || no.Detail != "another_request" { // as the form's, and not by what else there is to say against it
+		t.Errorf("%+v", no)
+	}
 
 	s = pretend(t)
 	o = s.on(t, "post")
@@ -262,8 +272,8 @@ func TestAFormThatWasGivenUpDoesNotGoOut(t *testing.T) {
 	}
 	s.answer("1", 500)
 	s.ask("2", "POST", "https://example.com/again", "1") // and what comes after it was given up is stopped as before
-	if s.became(t, "2") != isStopped {
-		t.Errorf("%s", s.became(t, "2"))
+	if no := s.stopOf("L2"); s.became(t, "2") != isStopped || no == nil || no.Code != wire.RedirectResends {
+		t.Errorf("%s %+v", s.became(t, "2"), no)
 	}
 
 	for i := range 200 { // both at once

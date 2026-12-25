@@ -402,7 +402,7 @@ history.replaceState({}, '', '/dir/other?1'); setInterval(() => { f.action = 'ht
 	r.html("evil.test/steal", ``)
 	p := r.goTo(r.s("alpha.test/dir/form"))
 	f := r.form(p, "f1")
-	for f.Way.URL != r.s("alpha.test/send?keep=1#part") { // the page was quicker: this is the case of a form that lies from the start
+	if f.Way.URL != r.s("alpha.test/send?keep=1#part") { // the page was quicker: this is the case of a form that lies from the start
 		t.Fatalf("%+v", f.Way)
 	}
 	time.Sleep(1500 * time.Millisecond)
@@ -446,6 +446,13 @@ func TestSessionAFormThatIsReadAgainReplacesWhatWasRead(t *testing.T) {
 	if got := r.posted("alpha.test/send"); got.body != "h="+f.Added[0].Value {
 		t.Errorf("%s, read %s", got.body, f.Added[0].Value)
 	}
+	r.html("alpha.test/odd", `<form id=o action="/send" method=post><input name=a><button>go</button></form><script>setTimeout(() => {
+customElements.define('x-field', class extends HTMLElement { static formAssociated = true }); o.append(document.createElement('x-field')) }, 1500)</script>`)
+	p = r.navigate(r.s("alpha.test/odd"))
+	f = r.form(p, "f1")
+	time.Sleep(2 * time.Second)
+	r.refused(wire.PathForm, wire.FormRef{Form: "f1", Generation: p.Generation}, wire.FormUnsupported)
+	r.unanswered(f, "f1.b1", wire.StaleRef, wire.SentNo) // what was read before is not what the page has now, and that cannot be read
 	f = r.formAt("alpha.test/")
 	r.html("alpha.test/two", `TWO`)
 	r.navigate(r.s("alpha.test/two"))
@@ -768,6 +775,7 @@ second</textarea></label><input type=number name=n value=4.50><input type=color 
 		{"fields from outside", `<form action="/to" method=post id=me><input name=a value=1></form><input form=me name=b value=2><form action="/no"><input form=me name=c value=3></form><button form=me name=go>x</button><form>`, "go"},
 		{"accept-charset", `<form action="/to" method=post accept-charset="utf-8"><input type=hidden name=_charset_ value=x><input name=t><button name=go>x</button>`, "go"},
 		{"no action", `<form method=post><input name=t><button name=go>x</button>`, "go"},
+		{"no action but a place in the page", `<form action="#part" method=post><input name=t><button name=go>x</button>`, "go"}, // to go there from the page is no request at all
 	}
 	boundary := regexp.MustCompile(`----WebKitFormBoundary[A-Za-z0-9]{16}`)
 	for i, c := range cases {

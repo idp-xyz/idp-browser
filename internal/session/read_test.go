@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,6 +46,30 @@ func TestAnAnswerIsBoundedWhateverThePageReturns(t *testing.T) {
 		if n := encode(wire.Text{Text: s}); n > wire.MaxAnswer || len(s) > wire.MaxText || len(cut) != 1 {
 			t.Errorf("%s: extract of %d bytes, cut %v", name, n, cut)
 		}
+	}
+}
+
+// The forms are said beside the other items: a page is cut where it was before there were any, and no more of them are said than get a number.
+func TestTheFormsOfAPageTakeNoItemsRoom(t *testing.T) {
+	r := &reading{}
+	for i := range wire.MaxItems + 5 {
+		if i%100 == 0 {
+			r.Items = append(r.Items, piece{Role: "form", Form: i/100 + 1, Text: strings.Repeat("n", 9000), Fields: 2})
+		}
+		r.Items = append(r.Items, piece{Role: "button"})
+	}
+	r.Items = append([]piece{{Role: "form"}, {Role: "form", Form: 21}, {Role: "form", Form: -1}}, r.Items...)
+	p := reader(t).page(r, mustParse(t, "https://example.com/"))
+	forms := 0
+	for _, it := range p.Items {
+		if it.Role == "form" {
+			if forms++; it.Ref != fmt.Sprintf("f%d", forms) || it.Fields != 2 || len(it.Text) != wire.MaxShort {
+				t.Errorf("%+v", it)
+			}
+		}
+	}
+	if forms != wire.MaxForms || len(p.Items)-forms != wire.MaxItems || p.Refs != 0 {
+		t.Errorf("%d forms, %d items, %d refs", forms, len(p.Items), p.Refs)
 	}
 }
 
