@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	wire "idp-browser/internal/sessionwire"
 )
 
 // theirs is a submission with one of everything, as browser_form writes it.
@@ -81,6 +83,82 @@ func TestASubmissionIsReadAsItIsWrittenOrNotAtAll(t *testing.T) {
 	} {
 		if a, ok := readSubmission(json.RawMessage(raw)); ok {
 			t.Errorf("%s: %s", name, argumentsOf(a))
+		}
+	}
+}
+
+// Whatever a model gives back, either it is to the letter what this program makes of the form and the values, or nothing is sent.
+func TestASubmissionIsComparedAsAWhole(t *testing.T) {
+	r := newRig(t, options{tenants: formTenants})
+	s := &session{id: anID, sites: []string{"alpha.test"}, policy: r.m.cfg.Tenants.For("acme")}
+	f := anInquiry()
+	f.Fields[4].Value, f.Fields[4].ReadOnly = "+86 1", true
+	f.Fields = append(f.Fields, wire.Field{Field: "f1.7", Kind: "radio", Label: "Reply by", Name: "by", Options: []wire.Option{{Text: "Post", Sends: "post", Chosen: true}, {Text: "Phone", Sends: "phone"}}},
+		wire.Field{Field: "f1.8", Kind: "select", Label: "Land", Name: "land", Options: []wire.Option{{Chosen: true}, {Text: "CN", Sends: "CN"}}})
+	g, b, _, err := r.m.with(s, f, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := fill(anID, f, g, b, map[string]answer{"f1.1": {text: "张三"}, "f1.2": {picked: []int{1}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := &read{Form: f, given: first.json}
+	for name, c := range map[string]struct {
+		from, to string
+		sent     string // the values that go to the pod; empty: it is refused
+		right    string // what the arguments that it is given again have to have, if not those from before
+	}{
+		"as it was given":               {sent: `[{"field":"f1.1","text":"张三"},{"field":"f1.2","chosen":[1]}]`},
+		"another value":                 {from: `"value":"张三"`, to: `"value":"李四"`, sent: `[{"field":"f1.1","text":"李四"},{"field":"f1.2","chosen":[1]}]`},
+		"another choice":                {from: `"value":"原料","sends":"3"`, to: `"value":"成品","sends":"1"`, sent: `[{"field":"f1.1","text":"张三"}]`},
+		"a choice that would send more": {from: `"value":"原料","sends":"3"`, to: `"value":"成品","sends":"3"`, right: `"value":"成品","sends":"1"`},
+		"a choice in other letters":     {from: `"value":"Post","sends":"post"`, to: `"value":"post"`, right: `"value":"Post","sends":"post"`},
+		"no such choice":                {from: `"value":"原料","sends":"3"`, to: `"value":"茶"`},
+		"another address":               {from: `/send?old=1`, to: `/send?old=2`},
+		"another page":                  {from: `/inquiry`, to: `/other`},
+		"another method":                {from: `"POST"`, to: `"GET"`},
+		"another title":                 {from: `"title":"询价"`, to: `"title":"订阅"`},
+		"no title":                      {from: `"title":"询价",`, to: ``},
+		"another label":                 {from: `"label":"联系人"`, to: `"label":"公司"`},
+		"another button":                {from: `"field":"f1.b1"`, to: `"field":"f1.b2"`},
+		"no button":                     {from: `"button":{"field":"f1.b1","label":"提交询价","sends":"action=quote"},`, to: ``},
+		"a button that hides something": {from: `,"sends":"action=quote"`, to: ``},
+		"what must be there is not":     {from: `{"field":"f1.1","label":"联系人","kind":"text","value":"张三"},`, to: ``},
+		"what cannot be changed is":     {from: `"value":"+86 1"`, to: `"value":"+86 2"`},
+		"what cannot be changed is not": {from: `{"field":"f1.5","label":"传真","kind":"text","value":"+86 1"},`, to: ``},
+		"a choice is taken away":        {from: `,{"field":"f1.7","label":"Reply by","kind":"choice","value":"Post","sends":"post"}`, to: ``},
+		"a blank that is not told":      {from: `"备注",`, to: ``},
+		"a hidden choice is not told":   {from: `"preset":[{"label":"同意接收推广","kind":"tick","sends":"1"}],`, to: ``},
+		"a hidden value is changed":     {from: `"basic"`, to: `"extra"`},
+		"a hidden length is changed":    {from: `51234`, to: `51235`},
+		"a repeat of its own":           {from: `51234}]`, to: `51234}],"repeat":"answered"`},
+		"a field that is none":          {from: `"field":"f1.5"`, to: `"field":"f1.9"`},
+		"a field twice":                 {from: `{"field":"f1.1","label":"联系人","kind":"text","value":"张三"}`, to: `{"field":"f1.1","label":"联系人","kind":"text","value":"张三"},{"field":"f1.1","label":"联系人","kind":"text","value":"张三"}`},
+	} {
+		if c.from != "" && strings.Count(first.json, c.from) != 1 {
+			t.Fatalf("%s: %q is there %d times in %s", name, c.from, strings.Count(first.json, c.from), first.json)
+		}
+		asked, ok := readSubmission([]byte(strings.Replace(first.json, c.from, c.to, 1)))
+		if !ok {
+			t.Errorf("%s: not even read", name)
+			continue
+		}
+		out, err := r.m.again(s, known, asked)
+		if err != nil {
+			f := asFailure(err)
+			right := c.right
+			if right == "" {
+				right = first.json
+			}
+			if c.sent != "" || f.code != cMismatch || !strings.Contains(f.result().Text, right) || !strings.Contains(f.result().Text, "othing was sent") {
+				t.Errorf("%s: %s", name, f.result().Text)
+			}
+			continue
+		}
+		values, _ := json.Marshal(out.values)
+		if string(values) != c.sent || out.button != "f1.b1" || out.json != argumentsOf(asked) {
+			t.Errorf("%s: it would send %s", name, values)
 		}
 	}
 }

@@ -54,6 +54,7 @@ const (
 	cFormInsecure    code = "form_insecure"
 	cFormScripted    code = "form_scripted"
 	cFormTooLong     code = "form_too_long"
+	cMismatch        code = "form_mismatch"
 )
 
 // said is what the model reads for a code: one fixed sentence, which says what to do. %HOST% and %ADDRESS% are the only places
@@ -101,6 +102,7 @@ var said = map[code]struct {
 	cFormCharset:     {text: "This form is sent in another character encoding than UTF-8, which cannot be done from here. Give the member the address of the page, so that they can fill in the form themselves."},
 	cFormInsecure:    {text: "This form is on an http page, or goes to an http address, where others could read what is sent, so it is not sent from here. Look for an https page of the website with the same form, or tell the member."},
 	cFormScripted:    {text: "This form is not sent by the browser but by a script of the page, which cannot be done from here. If it is a search, look for the same thing by links; otherwise give the member the address of the page, so that they can fill in the form themselves."},
+	cMismatch:        {text: "These are not the arguments that belong to the form and its values, so nothing was sent. Do not write or change them yourself: to change a value call browser_form again."},
 	cFormTooLong:     {text: "This form, or what would be sent with it, is longer than a member can be shown for confirmation. If the values you gave are long, make them shorter; otherwise give the member the address of the page, so that they can fill in the form themselves."},
 }
 
@@ -113,6 +115,7 @@ type failure struct {
 	taken   bool   // the pod says that somebody has claimed it before
 	why     string // for the log: never a string of a page or of a pod
 	instead string // a sentence of this program in the place of the code's own
+	right   string // the arguments browser_submit should have had
 }
 
 func (f *failure) Error() string { return string(f.code) + ": " + f.why }
@@ -136,7 +139,11 @@ func (f *failure) result() mcp.Result {
 	if f.address != "" {
 		address = " Ask for this form instead:\n" + f.address
 	}
-	return mcp.Result{Text: strings.NewReplacer("%HOST%", host, "%ADDRESS%", address).Replace(text), IsError: true,
+	text = strings.NewReplacer("%HOST%", host, "%ADDRESS%", address).Replace(text)
+	if f.right != "" { // the page's words are in it: nothing is replaced there
+		text += " The right ones are these; if the member still wants the form sent, call browser_submit with exactly these arguments:\n" + f.right
+	}
+	return mcp.Result{Text: text, IsError: true,
 		Structured: map[string]any{"errorCode": string(f.code)}}
 }
 
