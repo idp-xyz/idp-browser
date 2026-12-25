@@ -1,10 +1,15 @@
 package manager
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	"idp-browser/internal/mcp/mcptest"
 	wire "idp-browser/internal/sessionwire"
 )
 
@@ -189,5 +194,67 @@ func TestWhatAPodSaysInPlaceOfAForm(t *testing.T) {
 	r.tells(wire.PathForm, f)
 	if got := r.refused("browser_form", of(s, "form", "f1"), cOffSite); !strings.Contains(got.Text, `"evil.test"`) || strings.Contains(got.Text, "browser_navigate") {
 		t.Error(got.Text)
+	}
+}
+
+// declared is the answer to tools/list or server/discover.
+func (r *rig) declared(method string) map[string]any {
+	r.t.Helper()
+	a := mcptest.Post(r.h, method, "", []byte(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
+	var m struct{ Result map[string]any }
+	if err := json.Unmarshal(a.Raw, &m); err != nil || m.Result == nil {
+		r.t.Fatalf("%v: %s", err, a.Raw)
+	}
+	return m.Result
+}
+
+// What a model does with these words was evaluated (platform docs, layer 2). testdata has them as they were before there were forms: what is not in the
+// list here is the same to the letter.
+func TestTheWordsOfTheOtherToolsAreWhatTheyWere(t *testing.T) {
+	raw, err := os.ReadFile("testdata/tools-before-forms.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before struct {
+		Instructions string
+		Tools        []map[string]any
+	}
+	if err := json.Unmarshal(raw, &before); err != nil {
+		t.Fatal(err)
+	}
+	change := func(s, from, to string) string {
+		if strings.Count(s, from) != 1 {
+			t.Fatalf("%q is not in %q", from, s)
+		}
+		return strings.Replace(s, from, to, 1)
+	}
+	r := newRig(t, options{})
+	if got, want := r.declared("server/discover")["instructions"], change(before.Instructions, "log-in, which only reads.", "log-in. It cannot click, type, log in or download."); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	now := r.declared("tools/list")["tools"].([]any)
+	if len(now) != len(before.Tools)+2 {
+		t.Fatalf("%d tools", len(now))
+	}
+	for i, want := range before.Tools {
+		if want["name"] == "browser_open" {
+			want["description"] = change(want["description"].(string), "The browser only reads: it cannot click, type, submit, log in or download.", "The browser cannot click, type, log in or download.")
+		}
+		if !reflect.DeepEqual(now[i], any(want)) {
+			t.Errorf("got\n%v\nwant\n%v", now[i], want)
+		}
+	}
+}
+
+// A JSON that escapes everything outside ASCII makes the longest request there is, and that gets through too.
+func TestTheLongestSubmissionGetsThrough(t *testing.T) {
+	f := anInquiry()
+	f.Fields[4].Value = strings.Repeat("页", 800)
+	r, s := formRig(t, f)
+	arguments := theArguments(t, r.do("browser_form", of(s, "form", "f1", "values", give("f1.1", strings.Repeat("界", 1360)))))
+	escaped := strconv.QuoteToASCII(arguments)
+	escaped = strings.ReplaceAll(strings.ReplaceAll(escaped[1:len(escaped)-1], `\"`, `"`), `\\u`, `\u`)
+	if got := r.submit(escaped); got.IsError || len(escaped) < 13<<10 {
+		t.Errorf("%d bytes: %.300s", len(escaped), got.Raw)
 	}
 }
